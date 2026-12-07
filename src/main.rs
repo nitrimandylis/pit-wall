@@ -8,6 +8,7 @@
 mod font;
 mod race;
 mod save;
+mod sound;
 
 use race::{Car, Difficulty, PIT_LOSS, PIT_TYRES, Race, SC_PIT_LOSS, Setup, Tyre};
 use save::Save;
@@ -18,10 +19,13 @@ use sdl2::pixels::Color;
 use sdl2::rect::Rect;
 use sdl2::render::Canvas;
 use sdl2::video::Window;
+use sound::{Sound, Tune};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // The lap speeds in the settings: a name and how many seconds one lap takes.
 const SPEEDS: [(&str, f64); 3] = [("FAST 1s", 1.0), ("NORMAL 2s", 2.0), ("SLOW 3s", 3.0)];
+const SLIDE_SECONDS: f64 = 0.3; // how long cars and rows take to move to their new places
+const FLASH_SECONDS: f64 = 0.45; // how long a row flash takes to fade
 const SCREEN_W: i32 = 640;
 const SCREEN_H: i32 = 480;
 const LEFT: i32 = 16; // left margin in pixels
@@ -70,6 +74,7 @@ struct Console {
     events: sdl2::EventPump,
     _pads: Vec<GameController>, // opened controllers must stay alive or their events stop
     save: Save, // settings and records, see save.rs
+    sound: Sound,
 }
 
 impl Console {
@@ -80,6 +85,7 @@ impl Console {
         let window = video.window("Pit Wall", SCREEN_W as u32, SCREEN_H as u32).build().unwrap();
         let canvas = window.into_canvas().build().unwrap();
         let events = sdl.event_pump().unwrap();
+        let sound = Sound::start(&sdl);
 
         let mut pads = Vec::new();
         for i in 0..pad_system.num_joysticks().unwrap() {
@@ -91,7 +97,7 @@ impl Console {
         let mut save = Save::load();
         save.theme = save.theme.min(THEMES.len() - 1);
         save.speed = save.speed.min(SPEEDS.len() - 1);
-        Console { canvas, events, _pads: pads, save }
+        Console { canvas, events, _pads: pads, save, sound }
     }
 
     // Wait up to `timeout` for a button press.
@@ -123,6 +129,13 @@ impl Console {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    // Play a tune, unless sound is switched off in the settings.
+    fn play(&self, tune: Tune) {
+        if self.save.sound {
+            self.sound.play(tune);
         }
     }
 
@@ -241,6 +254,16 @@ fn pause(console: &mut Console, time: Duration) {
     }
 }
 
+// The sound a button makes in a menu.
+fn menu_sound(console: &Console, button: &Button) {
+    match button {
+        Button::Up | Button::Down | Button::Left | Button::Right => console.play(Tune::Move),
+        Button::A => console.play(Tune::Select),
+        Button::B | Button::Select => console.play(Tune::Back),
+        Button::Start => {}
+    }
+}
+
 #[derive(Clone, Copy)]
 enum MenuChoice {
     Race,
@@ -291,7 +314,11 @@ fn title_screen(console: &mut Console, animate: bool) -> MenuChoice {
         console.show();
 
         let wait = if animating { Duration::from_millis(50) } else { Duration::from_secs(1) };
-        match console.read_button(wait) {
+        let button = console.read_button(wait);
+        if let Some(button) = &button {
+            menu_sound(console, button);
+        }
+        match button {
             Some(Button::Up) => row = cycle(row, -1, MENU.len()),
             Some(Button::Down) => row = cycle(row, 1, MENU.len()),
             Some(Button::A) => return MENU[row].1,
@@ -326,6 +353,7 @@ fn setup_screen(console: &mut Console, setup: &mut Setup) -> bool {
         let Some(button) = console.read_button(Duration::from_secs(1)) else {
             continue;
         };
+        menu_sound(console, &button);
         // +1 for Right, -1 for Left, 0 otherwise.
         let step: i32 = match button {
             Button::Up => {
@@ -364,14 +392,15 @@ fn draw_settings(console: &mut Console, row: usize) {
     console.text(LEFT, 40, "SETTINGS", 6, console.accent());
     option_row(console, 160, row == 0, "Colours", THEMES[console.save.theme].name);
     option_row(console, 192, row == 1, "Lap speed", SPEEDS[console.save.speed].0);
-    let colour = if row == 2 { console.accent() } else { WHITE };
-    let marker = if row == 2 { ">" } else { " " };
-    console.text(LEFT, 224, &format!("{marker} Clear records"), 2, colour);
+    option_row(console, 224, row == 2, "Sound", if console.save.sound { "ON" } else { "OFF" });
+    let colour = if row == 3 { console.accent() } else { WHITE };
+    let marker = if row == 3 { ">" } else { " " };
+    console.text(LEFT, 256, &format!("{marker} Clear records"), 2, colour);
     let save = console.save;
     let records = format!("Races {}   Wins {}   Podiums {}", save.races, save.wins, save.podiums);
     console.text(LEFT, 400, &records, 2, GREY);
     console.text(LEFT, 434, "Up/Down choose   Left/Right change", 2, GREY);
-    let hint = if row == 2 { "A clear   B back" } else { "B back" };
+    let hint = if row == 3 { "A clear   B back" } else { "B back" };
     console.text(LEFT, 456, hint, 2, GREY);
 }
 
@@ -385,18 +414,19 @@ fn settings_screen(console: &mut Console) {
         let Some(button) = console.read_button(Duration::from_secs(1)) else {
             continue;
         };
+        menu_sound(console, &button);
         let step: i32 = match button {
             Button::Up => {
-                row = cycle(row, -1, 3);
+                row = cycle(row, -1, 4);
                 0
             }
             Button::Down => {
-                row = cycle(row, 1, 3);
+                row = cycle(row, 1, 4);
                 0
             }
             Button::Left => -1,
             Button::Right => 1,
-            Button::A if row == 2 => {
+            Button::A if row == 3 => {
                 console.save.races = 0;
                 console.save.wins = 0;
                 console.save.podiums = 0;
@@ -412,6 +442,9 @@ fn settings_screen(console: &mut Console) {
             console.save.theme = cycle(console.save.theme, step, THEMES.len());
         } else if step != 0 && row == 1 {
             console.save.speed = cycle(console.save.speed, step, SPEEDS.len());
+        } else if step != 0 && row == 2 {
+            console.save.sound = !console.save.sound;
+            console.play(Tune::Select); // so switching it on can be heard
         }
     }
 }
@@ -463,19 +496,96 @@ fn help_screen(console: &mut Console) {
         draw_help(console);
         console.show();
         match console.read_button(Duration::from_secs(1)) {
-            Some(Button::A) | Some(Button::B) | Some(Button::Select) => return,
+            Some(Button::A) | Some(Button::B) | Some(Button::Select) => {
+                console.play(Tune::Back);
+                return;
+            }
             _ => {}
         }
     }
 }
 
+// Where a car was before the last lap ran.
+#[derive(Clone, Copy)]
+struct Spot {
+    code: &'static str,
+    row: usize, // 0 = leader
+    gap: f64,   // seconds behind the leader
+    age: u32,   // laps on its tyres
+}
+
+fn snapshot(race: &Race) -> Vec<Spot> {
+    let leader = race.cars[0].total;
+    let mut spots = Vec::new();
+    for (row, car) in race.cars.iter().enumerate() {
+        spots.push(Spot { code: car.code, row, gap: car.total - leader, age: car.age });
+    }
+    spots
+}
+
+// The short motion after a lap: cars and rows move from their old spots to the
+// new ones, and some rows flash. After SLIDE_SECONDS everything stands still
+// again, so the gaps on screen are only out of date for a moment.
+struct Motion {
+    old: Vec<Spot>,
+    flashes: Vec<(&'static str, Color)>, // which cars flash, and in what colour
+    slide: f64, // 0.0 = still at the old spots, 1.0 = arrived
+    flash: f64, // 1.0 = flash at full strength, 0.0 = gone
+}
+
+impl Motion {
+    fn still() -> Motion {
+        Motion { old: Vec::new(), flashes: Vec::new(), slide: 1.0, flash: 0.0 }
+    }
+
+    // Where to draw this car right now: its row and its gap, part way from old to new.
+    fn place(&self, car: &Car, row: usize, gap: f64) -> (f64, f64) {
+        for spot in &self.old {
+            if spot.code == car.code {
+                let row_now = spot.row as f64 + (row as f64 - spot.row as f64) * self.slide;
+                let gap_now = spot.gap + (gap - spot.gap) * self.slide;
+                return (row_now, gap_now);
+            }
+        }
+        (row as f64, gap)
+    }
+
+    fn flash_colour(&self, car: &Car) -> Option<Color> {
+        for (code, colour) in &self.flashes {
+            if *code == car.code {
+                return Some(*colour);
+            }
+        }
+        None
+    }
+}
+
+// Ease in and out: start slowly, move fast in the middle, stop slowly.
+// `t` and the result both go from 0.0 to 1.0.
+fn ease(t: f64) -> f64 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (2.0 - 2.0 * t).powi(3) / 2.0
+    }
+}
+
 // The timing tower: one row per car, 36 pixels apart, starting at y = 62.
-fn draw_tower(console: &mut Console, cars: &[Car]) {
+fn draw_tower(console: &mut Console, cars: &[Car], motion: &Motion) {
     let leader = cars[0].total;
-    for (i, car) in cars.iter().enumerate() {
-        let y = 62 + 36 * i as i32;
+    // Draw your own row last, so it passes over the others while rows change places.
+    let mut order: Vec<usize> = (0..cars.len()).filter(|&i| !cars[i].player).collect();
+    order.extend((0..cars.len()).filter(|&i| cars[i].player));
+
+    for i in order {
+        let car = &cars[i];
+        let (row_now, _) = motion.place(car, i, car.total - leader);
+        let y = 62 + (36.0 * row_now) as i32;
         let plain = Color::RGB(22, 22, 22);
-        let row_colour = if car.player { mix(plain, console.accent(), 0.3) } else { plain };
+        let mut row_colour = if car.player { mix(plain, console.accent(), 0.3) } else { plain };
+        if let Some(flash) = motion.flash_colour(car) {
+            row_colour = mix(row_colour, flash, 0.7 * motion.flash);
+        }
         console.rect(LEFT, y, 324, 34, row_colour);
         // Position number on a white tile.
         console.rect(LEFT, y, 36, 34, WHITE);
@@ -562,7 +672,7 @@ fn draw_player_panel(console: &mut Console, race: &Race, lap_colour: Color) {
 // The gap road: seconds drawn as distance, leader at the right.
 // Each car is a block in its tyre colour with its position number above it.
 // The hollow block is where you would rejoin if you boxed now.
-fn draw_gap_road(console: &mut Console, race: &Race) {
+fn draw_gap_road(console: &mut Console, race: &Race, motion: &Motion) {
     let road_y = 322;
     let right = 606; // x of the leader
     let player = race.player();
@@ -588,7 +698,8 @@ fn draw_gap_road(console: &mut Console, race: &Race) {
     }
 
     for (i, car) in race.cars.iter().enumerate() {
-        let x = right - ((car.total - leader) * scale) as i32;
+        let (_, gap_now) = motion.place(car, i, car.total - leader);
+        let x = right - (gap_now * scale) as i32;
         // Neighbours alternate between two label heights so close cars stay readable.
         let label_y = if i % 2 == 0 { 286 } else { 304 };
         let colour = if car.player { console.accent() } else { WHITE };
@@ -597,8 +708,10 @@ fn draw_gap_road(console: &mut Console, race: &Race) {
     }
 
     // Where you come out if you box now, and the position that gives you.
-    let player_x = right - (player_gap * scale) as i32;
-    let exit_x = right - ((player_gap + pit_loss) * scale) as i32;
+    // The hollow block moves with your car while it slides.
+    let (_, player_gap_now) = motion.place(player, race.player_position() - 1, player_gap);
+    let player_x = right - (player_gap_now * scale) as i32;
+    let exit_x = right - ((player_gap_now + pit_loss) * scale) as i32;
     let exit_time = player.total + pit_loss;
     let cars_ahead = race.cars.iter().filter(|car| !car.player && car.total < exit_time).count();
     console.outline(exit_x - 6, road_y + 5, 12, 26, console.accent());
@@ -610,7 +723,7 @@ fn draw_gap_road(console: &mut Console, race: &Race) {
 }
 
 // `lap_progress` is how far the current lap has run, from 0.0 to 1.0.
-fn draw_race(console: &mut Console, race: &Race, picker: Option<usize>, paused: bool, lap_progress: f64, lap_colour: Color) {
+fn draw_race(console: &mut Console, race: &Race, motion: &Motion, picker: Option<usize>, paused: bool, lap_progress: f64, lap_colour: Color) {
     console.clear(console.ground(race.wet));
 
     console.text(LEFT, 8, &format!("LAP {}/{}", race.lap, race.laps), 2, WHITE);
@@ -631,9 +744,9 @@ fn draw_race(console: &mut Console, race: &Race, picker: Option<usize>, paused: 
     console.text(SCREEN_W - LEFT - 16 * track.len() as i32, 8, &track, 2, track_colour);
 
     draw_lap_ticks(console, race, lap_progress);
-    draw_tower(console, &race.cars);
+    draw_tower(console, &race.cars, motion);
     draw_player_panel(console, race, lap_colour);
-    draw_gap_road(console, race);
+    draw_gap_road(console, race, motion);
 
     // The two newest radio messages.
     let newest = race.messages.iter().rev().take(2).rev();
@@ -667,15 +780,16 @@ fn race_screen(console: &mut Console, setup: &Setup) -> bool {
     let mut race = Race::new(setup, seed);
     let lap_seconds = SPEEDS[console.save.speed].1;
     let lap_length = Duration::from_secs_f64(lap_seconds);
-    let frame = Duration::from_millis(50); // redraw this often so the current lap tick fills smoothly
 
     // The start: five red lights come on one by one, then lights out and the race is on.
     for lit in 1..=5 {
-        draw_race(console, &race, None, false, 0.0, WHITE);
+        draw_race(console, &race, &Motion::still(), None, false, 0.0, WHITE);
         draw_lights(console, 177, 150, lit);
         console.show();
+        console.play(Tune::Light);
         pause(console, Duration::from_millis(500));
     }
+    console.play(Tune::Go);
 
     let mut next_lap = Instant::now() + lap_length;
     let mut picker: Option<usize> = None; // the highlighted tyre while choosing
@@ -684,11 +798,19 @@ fn race_screen(console: &mut Console, setup: &Setup) -> bool {
     let mut your_best = f64::MAX;
     let mut race_best = f64::MAX;
     let mut lap_colour = WHITE;
+    let mut motion = Motion::still();
+    let mut lap_at = Instant::now(); // when the last lap ticked, the start of its motion
 
     while !race.finished() {
+        let since_lap = lap_at.elapsed().as_secs_f64();
+        motion.slide = ease((since_lap / SLIDE_SECONDS).min(1.0));
+        motion.flash = (1.0 - since_lap / FLASH_SECONDS).max(0.0).powi(2);
+        // Redraw fast while things move, slowly otherwise (the lap tick still fills).
+        let frame = Duration::from_millis(if since_lap < FLASH_SECONDS { 16 } else { 50 });
+
         let time_left = next_lap.saturating_duration_since(Instant::now());
         let lap_progress = if paused { 0.0 } else { 1.0 - time_left.as_secs_f64() / lap_seconds };
-        draw_race(console, &race, picker, paused, lap_progress, lap_colour);
+        draw_race(console, &race, &motion, picker, paused, lap_progress, lap_colour);
         console.show();
 
         // Never wait past the end of the lap.
@@ -697,25 +819,88 @@ fn race_screen(console: &mut Console, setup: &Setup) -> bool {
             // Select only leaves from the pause screen, so one slip cannot end a race.
             (Some(Button::Select), _) if paused => return false,
             (Some(Button::Start), _) => {
+                console.play(Tune::Select);
                 paused = !paused;
                 next_lap = Instant::now() + lap_length;
             }
             _ if paused => {}
-            (Some(Button::A), None) => picker = Some(0),
+            (Some(Button::A), None) => {
+                console.play(Tune::Move);
+                picker = Some(0);
+            }
             (Some(Button::A), Some(index)) => {
+                console.play(Tune::BoxCall);
                 race.call_box(Some(PIT_TYRES[index]));
                 picker = None;
             }
-            (Some(Button::B), Some(_)) => picker = None,
-            (Some(Button::B), None) => race.call_box(None),
-            (Some(Button::Left), Some(index)) => picker = Some(cycle(index, -1, PIT_TYRES.len())),
-            (Some(Button::Right), Some(index)) => picker = Some(cycle(index, 1, PIT_TYRES.len())),
+            (Some(Button::B), Some(_)) => {
+                console.play(Tune::Back);
+                picker = None;
+            }
+            (Some(Button::B), None) => {
+                if race.player().box_call().is_some() {
+                    console.play(Tune::Cancel);
+                }
+                race.call_box(None);
+            }
+            (Some(Button::Left), Some(index)) => {
+                console.play(Tune::Move);
+                picker = Some(cycle(index, -1, PIT_TYRES.len()));
+            }
+            (Some(Button::Right), Some(index)) => {
+                console.play(Tune::Move);
+                picker = Some(cycle(index, 1, PIT_TYRES.len()));
+            }
             _ => {}
         }
 
         if !paused && Instant::now() >= next_lap {
+            // Remember how things stood, run the lap, then compare.
+            let before = snapshot(&race);
+            let old_position = race.player_position();
+            let had_safety_car = race.safety_car > 0;
+            let had_forecast = race.forecast().is_some();
+            let had_box_call = race.player().box_call().is_some();
             race.run_lap();
             next_lap = Instant::now() + lap_length;
+            lap_at = Instant::now();
+
+            // A car whose tyres are no older than before has pitted: flash it in its new tyre's colour.
+            // Your own row flashes green for a place gained and red for a place lost.
+            let position = race.player_position();
+            let mut flashes = Vec::new();
+            for car in &race.cars {
+                let old = before.iter().find(|spot| spot.code == car.code).unwrap();
+                if car.age <= old.age {
+                    flashes.push((car.code, tyre_colour(car.tyre)));
+                } else if car.player && position < old_position {
+                    flashes.push((car.code, GREEN));
+                } else if car.player && position > old_position {
+                    flashes.push((car.code, RED));
+                }
+            }
+            motion.old = before;
+            motion.flashes = flashes;
+
+            // One tune per lap at most: the most important thing that happened.
+            let player = race.player();
+            if race.finished() {
+                // The flag tune plays below.
+            } else if race.safety_car > 0 && !had_safety_car {
+                console.play(Tune::SafetyCar);
+            } else if race.safety_car == 0 && had_safety_car {
+                console.play(Tune::Green);
+            } else if race.forecast().is_some() && !had_forecast {
+                console.play(Tune::Rain);
+            } else if had_box_call && player.box_call().is_none() {
+                console.play(Tune::Stop);
+            } else if player.age == player.tyre.cliff() + 1 {
+                console.play(Tune::Cliff);
+            } else if position < old_position {
+                console.play(Tune::Gain);
+            } else if position > old_position {
+                console.play(Tune::Loss);
+            }
 
             let yours = race.player().last_lap;
             for car in &race.cars {
@@ -743,13 +928,21 @@ fn race_screen(console: &mut Console, setup: &Setup) -> bool {
         }
     }
     console.save.store();
+    let won = race.player().legal() && race.player_position() == 1;
+    console.play(if won { Tune::Win } else { Tune::Flag });
 
     loop {
         draw_finish(console, &race);
         console.show();
         match console.read_button(Duration::from_secs(1)) {
-            Some(Button::A) => return true,
-            Some(Button::B) | Some(Button::Select) => return false,
+            Some(Button::A) => {
+                console.play(Tune::Select);
+                return true;
+            }
+            Some(Button::B) | Some(Button::Select) => {
+                console.play(Tune::Back);
+                return false;
+            }
             _ => {}
         }
     }
@@ -765,7 +958,7 @@ fn draw_finish(console: &mut Console, race: &Race) {
         console.rect(LEFT + i * 8, 30, 8, 8, top);
         console.rect(LEFT + i * 8, 38, 8, 8, bottom);
     }
-    draw_tower(console, &race.cars);
+    draw_tower(console, &race.cars, &Motion::still());
     if race.player().legal() {
         console.text(356, 64, &format!("P{}", race.player_position()), 12, console.accent());
         console.text(356, 176, &format!("of {}", race.cars.len()), 3, WHITE);
@@ -831,13 +1024,13 @@ fn screens_draw_without_a_display() {
         race.run_lap();
     }
     race.call_box(Some(Tyre::Medium));
-    draw_race(&mut console, &race, Some(1), false, 0.6, GREEN);
+    draw_race(&mut console, &race, &Motion::still(), Some(1), false, 0.6, GREEN);
     save_screen(&mut console, "race");
 
     // The same lap in every theme.
     for i in 0..THEMES.len() {
         console.save.theme = i;
-        draw_race(&mut console, &race, None, false, 0.6, PURPLE);
+        draw_race(&mut console, &race, &Motion::still(), None, false, 0.6, PURPLE);
         save_screen(&mut console, &format!("theme-{}", THEMES[i].name));
     }
     console.save.theme = 0;
@@ -854,8 +1047,21 @@ fn screens_draw_without_a_display() {
         }
         seed += 1;
     };
-    draw_race(&mut console, &safety_car_race, None, false, 0.3, WHITE);
+    draw_race(&mut console, &safety_car_race, &Motion::still(), None, false, 0.3, WHITE);
     save_screen(&mut console, "safety-car");
+
+    // Half way through the motion after a lap in which some cars change places.
+    let mut moving = Race::new(&Setup::default(), 7);
+    let mut motion = Motion::still();
+    for _ in 0..12 {
+        motion.old = snapshot(&moving);
+        moving.run_lap();
+    }
+    motion.flashes = vec![("YOU", GREEN)];
+    motion.slide = ease(0.5);
+    motion.flash = 0.8;
+    draw_race(&mut console, &moving, &motion, None, false, 0.1, WHITE);
+    save_screen(&mut console, "motion");
 
     // Run that race to the end for the finish screen.
     let mut finished = safety_car_race;

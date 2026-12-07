@@ -1,5 +1,5 @@
 // Settings and records, kept in a small text file in the game's folder.
-// The file is plain "name=number" lines, for example "theme=1".
+// The file is plain "name=number" lines, for example "theme=1". On and off are 1 and 0.
 
 use std::fs;
 
@@ -9,6 +9,7 @@ const FILE: &str = "pitwall-save.txt";
 pub struct Save {
     pub theme: usize, // index into THEMES
     pub speed: usize, // index into SPEEDS
+    pub sound: bool,
     pub races: u32,   // races finished
     pub wins: u32,
     pub podiums: u32, // finishes in the top three, wins included
@@ -16,7 +17,7 @@ pub struct Save {
 
 impl Default for Save {
     fn default() -> Save {
-        Save { theme: 0, speed: 1, races: 0, wins: 0, podiums: 0 }
+        Save { theme: 0, speed: 1, sound: true, races: 0, wins: 0, podiums: 0 }
     }
 }
 
@@ -34,6 +35,7 @@ impl Save {
             match name.trim() {
                 "theme" => save.theme = number as usize,
                 "speed" => save.speed = number as usize,
+                "sound" => save.sound = number != 0,
                 "races" => save.races = number,
                 "wins" => save.wins = number,
                 "podiums" => save.podiums = number,
@@ -45,8 +47,8 @@ impl Save {
 
     pub fn to_text(&self) -> String {
         format!(
-            "theme={}\nspeed={}\nraces={}\nwins={}\npodiums={}\n",
-            self.theme, self.speed, self.races, self.wins, self.podiums
+            "theme={}\nspeed={}\nsound={}\nraces={}\nwins={}\npodiums={}\n",
+            self.theme, self.speed, self.sound as u32, self.races, self.wins, self.podiums
         )
     }
 
@@ -66,7 +68,7 @@ impl Save {
 
 #[test]
 fn save_survives_a_round_trip_and_bad_lines() {
-    let save = Save { theme: 2, speed: 0, races: 12, wins: 3, podiums: 7 };
+    let save = Save { theme: 2, speed: 0, sound: false, races: 12, wins: 3, podiums: 7 };
     assert_eq!(Save::from_text(&save.to_text()), save);
 
     let broken = Save::from_text("theme=1\nnonsense\nwins=many\nraces = 4\n");
