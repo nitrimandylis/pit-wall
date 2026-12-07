@@ -2,8 +2,8 @@
 // Laps tick by on their own. One program for the Miyoo Flip and the Mac:
 //   Flip: D-pad, A, B, Start, Select.
 //   Mac:  arrows, Enter or Space = A, Backspace or Esc = B, P = Start, Q = Select.
-// All race logic lives in race.rs; this file only reads buttons and draws text.
-// The screen is 640x480, used as a grid of 40 x 30 characters.
+// All race logic lives in race.rs; this file only reads buttons and draws.
+// Everything on screen is a filled rectangle or 8x8 font text, on a 640x480 screen.
 
 mod font;
 mod race;
@@ -19,19 +19,21 @@ use sdl2::video::Window;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const LAP_SECONDS: f64 = 2.0;
-const SCREEN_W: u32 = 640;
-const SCREEN_H: u32 = 480;
-const SCALE: u32 = 2; // one font pixel is drawn as SCALE x SCALE screen pixels
-const CELL: u32 = 8 * SCALE; // size of one character cell
-const LEFT: u32 = 1; // the column where text starts, so nothing touches the screen edge
+const SCREEN_W: i32 = 640;
+const SCREEN_H: i32 = 480;
+const LEFT: i32 = 16; // left margin in pixels
 
-const BLACK: Color = Color::RGB(0, 0, 0);
-const WHITE: Color = Color::RGB(235, 235, 235);
-const GREY: Color = Color::RGB(130, 130, 130);
-const RED: Color = Color::RGB(230, 60, 50);
-const YELLOW: Color = Color::RGB(240, 200, 40);
-const GREEN: Color = Color::RGB(70, 200, 90);
-const BLUE: Color = Color::RGB(90, 190, 255);
+const WHITE: Color = Color::RGB(236, 236, 230);
+const GREY: Color = Color::RGB(150, 148, 140);
+const DARK: Color = Color::RGB(74, 72, 70);
+const RED: Color = Color::RGB(232, 58, 48);
+const YELLOW: Color = Color::RGB(245, 205, 40);
+const GREEN: Color = Color::RGB(60, 200, 95);
+const BLUE: Color = Color::RGB(70, 150, 255);
+const PURPLE: Color = Color::RGB(190, 90, 255);
+const BOARD: Color = Color::RGB(222, 255, 0); // the fluorescent yellow of a pit board
+const TARMAC_DRY: Color = Color::RGB(37, 36, 35);
+const TARMAC_WET: Color = Color::RGB(12, 20, 36);
 
 enum Button {
     Up,
@@ -56,7 +58,7 @@ impl Console {
         let sdl = sdl2::init().unwrap();
         let video = sdl.video().unwrap();
         let pad_system = sdl.game_controller().unwrap();
-        let window = video.window("Pit Wall", SCREEN_W, SCREEN_H).build().unwrap();
+        let window = video.window("Pit Wall", SCREEN_W as u32, SCREEN_H as u32).build().unwrap();
         let canvas = window.into_canvas().build().unwrap();
         let events = sdl.event_pump().unwrap();
 
@@ -101,8 +103,8 @@ impl Console {
         }
     }
 
-    fn clear(&mut self) {
-        self.canvas.set_draw_color(BLACK);
+    fn clear(&mut self, colour: Color) {
+        self.canvas.set_draw_color(colour);
         self.canvas.clear();
     }
 
@@ -110,11 +112,25 @@ impl Console {
         self.canvas.present();
     }
 
-    // Draw text on the character grid. `col` and `row` count cells, not pixels.
-    fn text(&mut self, col: u32, row: u32, text: &str, colour: Color) {
-        self.canvas.set_draw_color(colour);
-        let mut x = col * CELL;
-        let y = row * CELL;
+    // A filled rectangle. Sizes of zero or less draw nothing.
+    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, colour: Color) {
+        if w > 0 && h > 0 {
+            self.canvas.set_draw_color(colour);
+            self.canvas.fill_rect(Rect::new(x, y, w as u32, h as u32)).unwrap();
+        }
+    }
+
+    // A hollow rectangle with sides 2 pixels thick.
+    fn outline(&mut self, x: i32, y: i32, w: i32, h: i32, colour: Color) {
+        self.rect(x, y, w, 2, colour);
+        self.rect(x, y + h - 2, w, 2, colour);
+        self.rect(x, y, 2, h, colour);
+        self.rect(x + w - 2, y, 2, h, colour);
+    }
+
+    // Text with its top left corner at (x, y). One character is 8 * scale pixels wide and tall.
+    fn text(&mut self, x: i32, y: i32, text: &str, scale: i32, colour: Color) {
+        let mut x = x;
         for ch in text.bytes() {
             let index = ch.wrapping_sub(font::FIRST_CHAR) as usize;
             // Characters outside the font (anything not plain ASCII) are left blank.
@@ -123,28 +139,12 @@ impl Console {
                 for line in 0..8 {
                     for pixel in 0..8 {
                         if glyph[line as usize] & (1 << pixel) != 0 {
-                            let px = (x + pixel * SCALE) as i32;
-                            let py = (y + line * SCALE) as i32;
-                            self.canvas.fill_rect(Rect::new(px, py, SCALE, SCALE)).unwrap();
+                            self.rect(x + pixel * scale, y + line * scale, scale, scale, colour);
                         }
                     }
                 }
             }
-            x += CELL;
-        }
-    }
-
-    // A bar across the screen on grid row `row`. `filled` goes from 0.0 to 1.0.
-    fn bar(&mut self, row: u32, filled: f64, colour: Color) {
-        let full_width = SCREEN_W - 2 * LEFT * CELL;
-        let x = (LEFT * CELL) as i32;
-        let y = (row * CELL + CELL / 4) as i32;
-        self.canvas.set_draw_color(Color::RGB(50, 50, 50));
-        self.canvas.fill_rect(Rect::new(x, y, full_width, CELL / 2)).unwrap();
-        let width = (full_width as f64 * filled.clamp(0.0, 1.0)) as u32;
-        if width > 0 {
-            self.canvas.set_draw_color(colour);
-            self.canvas.fill_rect(Rect::new(x, y, width, CELL / 2)).unwrap();
+            x += 8 * scale;
         }
     }
 }
@@ -158,17 +158,38 @@ fn tyre_colour(tyre: Tyre) -> Color {
     }
 }
 
+// Blend two colours. `amount` 0.0 gives `from`, 1.0 gives `to`.
+fn mix(from: Color, to: Color, amount: f64) -> Color {
+    let blend = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * amount) as u8;
+    Color::RGB(blend(from.r, to.r), blend(from.g, to.g), blend(from.b, to.b))
+}
+
+// The ground is tarmac, and it darkens as the track gets wet.
+fn ground(wet: f64) -> Color {
+    mix(TARMAC_DRY, TARMAC_WET, wet.clamp(0.0, 1.0))
+}
+
 // Move an index one step left or right, wrapping around at the ends.
 fn cycle(index: usize, step: i32, length: usize) -> usize {
     let moved = index as i32 + step;
     moved.rem_euclid(length as i32) as usize
 }
 
+// A tyre seen from the side: a ring in the compound's colour with its letter inside.
+// It is 28 x 28 pixels and made of three rectangles.
+fn draw_tyre(console: &mut Console, x: i32, y: i32, tyre: Tyre) {
+    let colour = tyre_colour(tyre);
+    console.rect(x + 4, y, 20, 28, colour);
+    console.rect(x, y + 4, 28, 20, colour);
+    console.rect(x + 4, y + 4, 20, 20, Color::RGB(16, 16, 16));
+    console.text(x + 6, y + 6, &tyre.letter().to_string(), 2, colour);
+}
+
 // One line of the setup screen: "> Race length    < 25 laps >".
-fn setup_row(console: &mut Console, row: u32, selected: bool, label: &str, value: &str) {
+fn setup_row(console: &mut Console, y: i32, selected: bool, label: &str, value: &str) {
     let marker = if selected { ">" } else { " " };
-    let colour = if selected { BLUE } else { WHITE };
-    console.text(LEFT, row, &format!("{marker} {label:<14} < {value} >"), colour);
+    let colour = if selected { BOARD } else { WHITE };
+    console.text(LEFT, y, &format!("{marker} {label:<14} < {value} >"), 2, colour);
 }
 
 // Returns true to start the race, false to quit.
@@ -179,13 +200,15 @@ fn setup_screen(console: &mut Console, setup: &mut Setup) -> bool {
     let mut row = 0;
 
     loop {
-        console.clear();
-        console.text(LEFT, 2, "PIT WALL", WHITE);
-        setup_row(console, 6, row == 0, "Race length", &format!("{} laps", setup.laps));
-        setup_row(console, 8, row == 1, "Rivals", setup.difficulty.name());
-        setup_row(console, 10, row == 2, "Starting tyre", &setup.start_tyre.letter().to_string());
-        console.text(LEFT, 26, "Up/Down choose   Left/Right change", GREY);
-        console.text(LEFT, 27, "A start   Select quit", GREY);
+        console.clear(TARMAC_DRY);
+        console.text(LEFT, 40, "PIT", 9, BOARD);
+        console.text(LEFT, 116, "WALL", 9, BOARD);
+        setup_row(console, 240, row == 0, "Race length", &format!("{} laps", setup.laps));
+        setup_row(console, 272, row == 1, "Rivals", setup.difficulty.name());
+        setup_row(console, 304, row == 2, "Starting tyre", &setup.start_tyre.letter().to_string());
+        draw_tyre(console, 480, 298, setup.start_tyre);
+        console.text(LEFT, 434, "Up/Down choose   Left/Right change", 2, GREY);
+        console.text(LEFT, 456, "A start   Select quit", 2, GREY);
         console.show();
 
         let Some(button) = console.read_button(Duration::from_secs(1)) else {
@@ -224,86 +247,194 @@ fn setup_screen(console: &mut Console, setup: &mut Setup) -> bool {
     }
 }
 
-fn track_label(wet: f64) -> String {
-    let name = if wet < 0.05 {
-        "dry"
-    } else if wet < 0.35 {
-        "damp"
-    } else {
-        "wet"
-    };
-    format!("{name} ({:.0}% wet)", wet * 100.0)
-}
-
-// The timing table, starting at grid row `top`. It uses one row per car plus a header.
-fn draw_table(console: &mut Console, top: u32, cars: &[Car]) {
-    console.text(LEFT, top, " P  CAR  GAP      TYRE", GREY);
+// The timing tower: one row per car, 36 pixels apart, starting at y = 62.
+fn draw_tower(console: &mut Console, cars: &[Car]) {
     let leader = cars[0].total;
     for (i, car) in cars.iter().enumerate() {
-        let row = top + 1 + i as u32;
+        let y = 62 + 36 * i as i32;
+        let row_colour = if car.player { Color::RGB(70, 84, 20) } else { Color::RGB(22, 22, 22) };
+        console.rect(LEFT, y, 324, 34, row_colour);
+        // Position number on a white tile.
+        console.rect(LEFT, y, 36, 34, WHITE);
+        console.text(LEFT + 6, y + 5, &(i + 1).to_string(), 3, Color::RGB(16, 16, 16));
+        let name_colour = if car.player { BOARD } else { WHITE };
+        console.text(LEFT + 46, y + 5, car.code, 3, name_colour);
         let gap = if i == 0 {
-            String::from("leader")
+            String::from("LEADER")
         } else {
             format!("+{:.1}", car.total - leader)
         };
-        let colour = if car.player { BLUE } else { WHITE };
-        console.text(LEFT, row, &format!("{:>2}  {}  {:<7}", i + 1, car.code, gap), colour);
-        // The tyre letter sits under the TYRE heading, in the compound's colour.
-        console.text(LEFT + 18, row, &car.tyre.letter().to_string(), tyre_colour(car.tyre));
-        console.text(LEFT + 20, row, &format!("{:>2}", car.age), colour);
+        console.text(LEFT + 130, y + 9, &gap, 2, WHITE);
+        draw_tyre(console, LEFT + 240, y + 3, car.tyre);
+        console.text(LEFT + 280, y + 9, &format!("{:>2}", car.age), 2, WHITE);
     }
 }
 
-// `lap_progress` is how far the current lap has run, from 0.0 to 1.0.
-fn draw_race(console: &mut Console, race: &Race, picker: Option<usize>, paused: bool, lap_progress: f64) {
-    console.clear();
-    let header = format!("Lap {}/{}   Track: {}", race.lap, race.laps, track_label(race.wet));
-    console.text(LEFT, 1, &header, WHITE);
-    let bar_colour = if race.safety_car > 0 { YELLOW } else { GREEN };
-    console.bar(2, lap_progress, bar_colour);
-
-    if race.safety_car > 0 {
-        console.text(LEFT, 4, "SAFETY CAR", YELLOW);
+// The top strip: the whole race as one tick per lap.
+// Done laps are light, the current lap fills up as it runs, and the lap where
+// the radar expects rain is blue with drops under it.
+fn draw_lap_ticks(console: &mut Console, race: &Race, lap_progress: f64) {
+    let step = (SCREEN_W - 2 * LEFT) as f64 / race.laps as f64;
+    let width = step as i32 - 3;
+    let current = race.lap + 1;
+    let rain_lap = race.forecast().map(|laps| race.lap + laps);
+    for lap in 1..=race.laps {
+        let x = LEFT + ((lap - 1) as f64 * step) as i32;
+        let colour = if lap < current { Color::RGB(196, 194, 184) } else { DARK };
+        console.rect(x, 30, width, 14, colour);
+        if lap == current {
+            let filled = (width as f64 * lap_progress.clamp(0.0, 1.0)) as i32;
+            let bar = if race.safety_car > 0 { YELLOW } else { BOARD };
+            console.rect(x, 30, filled, 14, bar);
+        }
+        if rain_lap == Some(lap) {
+            console.rect(x, 30, width, 14, Color::RGB(38, 74, 140));
+            console.rect(x + 2, 47, 2, 5, BLUE);
+            console.rect(x + width / 2, 51, 2, 5, BLUE);
+            console.rect(x + width - 3, 46, 2, 5, BLUE);
+        }
     }
-    if let Some(laps) = race.forecast() {
-        console.text(LEFT + 12, 4, &format!("Rain in about {laps} laps"), BLUE);
-    }
+}
 
-    draw_table(console, 6, &race.cars);
-
+// The right-hand panel: everything about your own car.
+// `lap_colour` is the colour of the last lap time (purple, green or white).
+fn draw_player_panel(console: &mut Console, race: &Race, lap_colour: Color) {
+    let x = 356;
     let player = race.player();
-    console.text(LEFT, 14, &format!("Last lap {:.2}s", player.last_lap), WHITE);
-    if let Some(tyre) = player.box_call() {
-        console.text(LEFT + 19, 14, "BOX BOX for", YELLOW);
-        console.text(LEFT + 31, 14, &tyre.letter().to_string(), tyre_colour(tyre));
+    let position = race.player_position();
+    console.text(x, 68, &format!("P{position}"), 7, BOARD);
+    console.text(x + 122, 68, "LAST LAP", 2, GREY);
+    console.text(x + 122, 92, &format!("{:.2}", player.last_lap), 3, lap_colour);
+
+    // Tyre life: one block per lap until the cliff. Laps already used go dark.
+    let cliff = player.tyre.cliff() as i32;
+    let colour = tyre_colour(player.tyre);
+    console.text(x, 140, &player.tyre.letter().to_string(), 5, colour);
+    let pitch = 220 / cliff;
+    for i in 0..cliff {
+        let block = if i < player.age as i32 { mix(colour, Color::RGB(20, 20, 20), 0.75) } else { colour };
+        console.rect(x + 48 + i * pitch, 144, pitch - 2, 30, block);
     }
-    let laps_left = race.laps - race.lap;
-    if !player.legal() && laps_left <= 5 {
-        console.text(LEFT, 15, "Warning: second compound still needed", RED);
+    if player.age as i32 <= cliff {
+        console.text(x, 188, &format!("lap {} of {}", player.age, cliff), 2, GREY);
+    } else {
+        console.text(x, 188, &format!("{} past the cliff", player.age as i32 - cliff), 2, RED);
     }
 
-    console.text(LEFT, 17, "Radio:", GREY);
-    for (i, message) in race.messages.iter().enumerate() {
-        console.text(LEFT + 1, 18 + i as u32, message, WHITE);
+    // The two gaps that matter: the car ahead and the car behind.
+    if position > 1 {
+        let ahead = &race.cars[position - 2];
+        console.text(x, 214, &format!("AHEAD  {} +{:.1}", ahead.code, player.total - ahead.total), 2, WHITE);
+    }
+    if position < race.cars.len() {
+        let behind = &race.cars[position];
+        console.text(x, 234, &format!("BEHIND {} +{:.1}", behind.code, behind.total - player.total), 2, WHITE);
+    }
+    if let Some(tyre) = player.box_call() {
+        console.text(x, 260, "BOX BOX for", 2, YELLOW);
+        console.text(x + 12 * 16, 260, &tyre.letter().to_string(), 2, tyre_colour(tyre));
+    }
+}
+
+// The gap road: seconds drawn as distance, leader at the right.
+// Each car is a block in its tyre colour with its position number above it.
+// The hollow block is where you would rejoin if you boxed now.
+fn draw_gap_road(console: &mut Console, race: &Race) {
+    let road_y = 322;
+    let right = 606; // x of the leader
+    let player = race.player();
+    let leader = race.cars[0].total;
+    let pit_loss = if race.safety_car > 0 { SC_PIT_LOSS } else { PIT_LOSS };
+    let player_gap = player.total - leader;
+    let last_gap = race.cars[race.cars.len() - 1].total - leader;
+
+    // Zoom so the last car and the pit exit both fit, but never past 40 pixels per second.
+    let seconds_shown = last_gap.max(player_gap + pit_loss) + 2.0;
+    let scale = (580.0 / seconds_shown).min(40.0);
+
+    let road = mix(ground(race.wet), WHITE, 0.12);
+    let edge = mix(ground(race.wet), WHITE, 0.4);
+    console.rect(0, road_y, SCREEN_W, 36, road);
+    console.rect(0, road_y, SCREEN_W, 2, edge);
+    console.rect(0, road_y + 34, SCREEN_W, 2, edge);
+    // A notch every 5 seconds.
+    let mut second = 0.0;
+    while second <= seconds_shown {
+        console.rect(right - (second * scale) as i32, road_y + 34, 2, 8, edge);
+        second += 5.0;
+    }
+
+    for (i, car) in race.cars.iter().enumerate() {
+        let x = right - ((car.total - leader) * scale) as i32;
+        // Neighbours alternate between two label heights so close cars stay readable.
+        let label_y = if i % 2 == 0 { 286 } else { 304 };
+        let colour = if car.player { BOARD } else { WHITE };
+        console.text(x - 8, label_y, &(i + 1).to_string(), 2, colour);
+        console.rect(x - 5, road_y + 5, 10, 26, tyre_colour(car.tyre));
+    }
+
+    // Where you come out if you box now, and the position that gives you.
+    let player_x = right - (player_gap * scale) as i32;
+    let exit_x = right - ((player_gap + pit_loss) * scale) as i32;
+    let exit_time = player.total + pit_loss;
+    let cars_ahead = race.cars.iter().filter(|car| !car.player && car.total < exit_time).count();
+    console.outline(exit_x - 6, road_y + 5, 12, 26, BOARD);
+    console.rect(exit_x, road_y + 50, player_x - exit_x, 2, BOARD);
+    console.rect(exit_x, road_y + 44, 2, 14, BOARD);
+    console.rect(player_x, road_y + 44, 2, 14, BOARD);
+    let caption = format!("box now: {pit_loss:.0}s, out P{}", cars_ahead + 1);
+    console.text(exit_x + 10, road_y + 56, &caption, 2, BOARD);
+}
+
+// `lap_progress` is how far the current lap has run, from 0.0 to 1.0.
+fn draw_race(console: &mut Console, race: &Race, picker: Option<usize>, paused: bool, lap_progress: f64, lap_colour: Color) {
+    console.clear(ground(race.wet));
+
+    console.text(LEFT, 8, &format!("LAP {}/{}", race.lap, race.laps), 2, WHITE);
+    if race.safety_car > 0 {
+        console.text(232, 8, "SAFETY CAR", 2, YELLOW);
+        // Yellow flags down both sides of the screen.
+        console.rect(0, 0, 6, SCREEN_H, YELLOW);
+        console.rect(SCREEN_W - 6, 0, 6, SCREEN_H, YELLOW);
+    }
+    let track = if race.wet < 0.05 {
+        String::from("DRY")
+    } else if race.wet < 0.35 {
+        format!("DAMP {:.0}%", race.wet * 100.0)
+    } else {
+        format!("WET {:.0}%", race.wet * 100.0)
+    };
+    let track_colour = if race.wet < 0.05 { WHITE } else { BLUE };
+    console.text(SCREEN_W - LEFT - 16 * track.len() as i32, 8, &track, 2, track_colour);
+
+    draw_lap_ticks(console, race, lap_progress);
+    draw_tower(console, &race.cars);
+    draw_player_panel(console, race, lap_colour);
+    draw_gap_road(console, race);
+
+    // The two newest radio messages.
+    let newest = race.messages.iter().rev().take(2).rev();
+    for (i, message) in newest.enumerate() {
+        console.text(LEFT, 402 + 18 * i as i32, message, 2, Color::RGB(196, 194, 184));
     }
 
     if paused {
-        console.text(LEFT, 26, "PAUSED", YELLOW);
-        console.text(LEFT, 27, "Start resume   Select quit", GREY);
+        console.text(LEFT, 440, "PAUSED", 2, YELLOW);
+        console.text(LEFT, 460, "Start resume   Select quit", 2, GREY);
     } else if let Some(index) = picker {
         let pit_loss = if race.safety_car > 0 { SC_PIT_LOSS } else { PIT_LOSS };
-        console.text(LEFT, 26, "Box for:", WHITE);
+        console.text(LEFT, 446, "Box for:", 2, WHITE);
         for (i, tyre) in PIT_TYRES.iter().enumerate() {
-            let col = LEFT + 10 + 4 * i as u32;
+            let x = LEFT + 150 + 44 * i as i32;
             if i == index {
-                console.text(col, 26, "[ ]", WHITE);
+                console.outline(x - 4, 436, 36, 36, BOARD);
             }
-            console.text(col + 1, 26, &tyre.letter().to_string(), tyre_colour(*tyre));
+            draw_tyre(console, x, 440, *tyre);
         }
-        console.text(LEFT + 27, 26, &format!("costs {pit_loss:.0}s"), WHITE);
-        console.text(LEFT, 27, "A confirm   B cancel", GREY);
+        console.text(350, 440, &format!("costs {pit_loss:.0}s"), 2, WHITE);
+        console.text(350, 460, "A yes  B no", 2, GREY);
     } else {
-        console.text(LEFT, 27, "A box   B cancel call   Start pause", GREY);
+        console.text(LEFT, 460, "A box   B cancel call   Start pause", 2, GREY);
     }
     console.show();
 }
@@ -313,15 +444,19 @@ fn race_screen(console: &mut Console, setup: &Setup) -> bool {
     let seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64;
     let mut race = Race::new(setup, seed);
     let lap_length = Duration::from_secs_f64(LAP_SECONDS);
-    let frame = Duration::from_millis(50); // redraw this often so the lap bar moves
+    let frame = Duration::from_millis(50); // redraw this often so the current lap tick fills smoothly
     let mut next_lap = Instant::now() + lap_length;
     let mut picker: Option<usize> = None; // the highlighted tyre while choosing
     let mut paused = false;
+    // For the lap time colour: purple = fastest lap of anyone, green = your own best.
+    let mut your_best = f64::MAX;
+    let mut race_best = f64::MAX;
+    let mut lap_colour = WHITE;
 
     while !race.finished() {
         let time_left = next_lap.saturating_duration_since(Instant::now());
-        let lap_progress = 1.0 - time_left.as_secs_f64() / LAP_SECONDS;
-        draw_race(console, &race, picker, paused, if paused { 0.0 } else { lap_progress });
+        let lap_progress = if paused { 0.0 } else { 1.0 - time_left.as_secs_f64() / LAP_SECONDS };
+        draw_race(console, &race, picker, paused, lap_progress, lap_colour);
 
         // Never wait past the end of the lap.
         let wait = if paused { frame } else { frame.min(time_left) };
@@ -348,28 +483,53 @@ fn race_screen(console: &mut Console, setup: &Setup) -> bool {
         if !paused && Instant::now() >= next_lap {
             race.run_lap();
             next_lap = Instant::now() + lap_length;
+
+            let yours = race.player().last_lap;
+            for car in &race.cars {
+                race_best = race_best.min(car.last_lap);
+            }
+            lap_colour = if yours <= race_best {
+                PURPLE
+            } else if yours < your_best {
+                GREEN
+            } else {
+                WHITE
+            };
+            your_best = your_best.min(yours);
         }
     }
 
     loop {
-        console.clear();
-        console.text(LEFT, 1, &format!("FINISH   {} laps", race.laps), WHITE);
-        draw_table(console, 6, &race.cars);
-        if race.player().legal() {
-            let result = format!("You finished P{} of {}.", race.player_position(), race.cars.len());
-            console.text(LEFT, 15, &result, BLUE);
-        } else {
-            console.text(LEFT, 15, "Disqualified: only one compound used.", RED);
-        }
-        console.text(LEFT, 27, "A race again   Select quit", GREY);
-        console.show();
-
+        draw_finish(console, &race);
         match console.read_button(Duration::from_secs(1)) {
             Some(Button::A) => return true,
             Some(Button::Select) => return false,
             _ => {}
         }
     }
+}
+
+fn draw_finish(console: &mut Console, race: &Race) {
+    console.clear(ground(race.wet));
+    console.text(LEFT, 8, &format!("FINISH   {} laps", race.laps), 2, WHITE);
+    // A chequered strip where the lap ticks were.
+    for i in 0..(SCREEN_W - 2 * LEFT) / 8 {
+        let top = if i % 2 == 0 { WHITE } else { Color::RGB(16, 16, 16) };
+        let bottom = if i % 2 == 0 { Color::RGB(16, 16, 16) } else { WHITE };
+        console.rect(LEFT + i * 8, 30, 8, 8, top);
+        console.rect(LEFT + i * 8, 38, 8, 8, bottom);
+    }
+    draw_tower(console, &race.cars);
+    if race.player().legal() {
+        console.text(356, 64, &format!("P{}", race.player_position()), 12, BOARD);
+        console.text(356, 176, &format!("of {}", race.cars.len()), 3, WHITE);
+    } else {
+        console.text(356, 64, "DSQ", 10, RED);
+        console.text(356, 160, "Only one", 2, WHITE);
+        console.text(356, 180, "compound used.", 2, WHITE);
+    }
+    console.text(LEFT, 460, "A race again   Select quit", 2, GREY);
+    console.show();
 }
 
 fn main() {
@@ -385,22 +545,52 @@ fn main() {
     }
 }
 
-// Draws the race screen with no display attached and saves it as target/race.bmp,
+// Draws screens with no display attached and saves them in target/ as .bmp files,
 // so the layout can be checked without a Flip. Run with: cargo test
+#[cfg(test)]
+fn save_screen(console: &mut Console, name: &str) {
+    let format = sdl2::pixels::PixelFormatEnum::RGB24;
+    let (w, h) = (SCREEN_W as u32, SCREEN_H as u32);
+    let mut pixels = console.canvas.read_pixels(None, format).unwrap();
+    let picture = sdl2::surface::Surface::from_data(&mut pixels, w, h, w * 3, format).unwrap();
+    picture.save_bmp(format!("target/{name}.bmp")).unwrap();
+}
+
 #[test]
-fn race_screen_draws_without_a_display() {
+fn screens_draw_without_a_display() {
     // SAFETY: the test sets this before any other thread exists.
     unsafe { std::env::set_var("SDL_VIDEODRIVER", "dummy") };
     let mut console = Console::start();
+
+    // A dry race, mid stint, with the tyre picker open.
     let mut race = Race::new(&Setup::default(), 7);
     for _ in 0..8 {
         race.run_lap();
     }
     race.call_box(Some(Tyre::Medium));
-    draw_race(&mut console, &race, Some(1), false, 0.6);
+    draw_race(&mut console, &race, Some(1), false, 0.6, GREEN);
+    save_screen(&mut console, "race");
 
-    let format = sdl2::pixels::PixelFormatEnum::RGB24;
-    let mut pixels = console.canvas.read_pixels(None, format).unwrap();
-    let picture = sdl2::surface::Surface::from_data(&mut pixels, SCREEN_W, SCREEN_H, SCREEN_W * 3, format).unwrap();
-    picture.save_bmp("target/race.bmp").unwrap();
+    // Keep trying seeds until a race has a safety car lap, then draw that lap.
+    let mut seed = 1;
+    let safety_car_race = loop {
+        let mut race = Race::new(&Setup::default(), seed);
+        while !race.finished() && race.safety_car == 0 {
+            race.run_lap();
+        }
+        if race.safety_car > 0 {
+            break race;
+        }
+        seed += 1;
+    };
+    draw_race(&mut console, &safety_car_race, None, false, 0.3, WHITE);
+    save_screen(&mut console, "safety-car");
+
+    // Run that race to the end for the finish screen.
+    let mut finished = safety_car_race;
+    while !finished.finished() {
+        finished.run_lap();
+    }
+    draw_finish(&mut console, &finished);
+    save_screen(&mut console, "finish");
 }
