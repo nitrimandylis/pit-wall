@@ -1,0 +1,7 @@
+# Where the linker finds SDL2.
+# Mac: Homebrew's copy. Flip: a copy of the card's own library, made by build-flip.sh.
+[target.aarch64-apple-darwin]
+rustflags = ["-L", "/opt/homebrew/lib"]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-L", "flip/lib"]

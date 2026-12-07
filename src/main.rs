@@ -1,306 +1,158 @@
-// Pit Wall, terminal version. You are the strategist and only see the timing screen.
-// Laps tick by on their own. The keys stand in for the Miyoo Flip buttons:
-//   arrows = D-pad, Enter or Space = A, Backspace or Esc = B, P = Start, Q = quit.
-// All race logic lives in race.rs; this file only reads buttons and draws text.
+// Pit Wall, Flip smoke test. This is not the game yet.
+// It answers three questions on the real device before the screens are ported:
+//   1. Does SDL2 open the 640x480 screen the right way up?
+//   2. How do the Flip's buttons reach us (controller map, raw joystick, or keys)?
+//   3. Does the cross-compiled binary load against spruce's libraries?
+// Everything it learns is also printed, and spruce saves that to Saves/spruce/port.log.
+// It closes on Select, Esc, or by itself after 60 seconds.
 
+mod font;
+#[allow(dead_code)] // the race is not wired to the screen until the smoke test passes
 mod race;
 
-use crossterm::cursor::{Hide, MoveTo, Show};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
-use crossterm::{execute, queue, style::Print};
-use race::{Difficulty, PIT_LOSS, PIT_TYRES, Race, SC_PIT_LOSS, Setup, Tyre};
-use std::io::{Write, stdout};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use sdl2::controller::Button as PadButton;
+use sdl2::event::Event;
+use sdl2::keyboard::Keycode;
+use sdl2::pixels::Color;
+use sdl2::rect::Rect;
+use sdl2::render::Canvas;
+use sdl2::video::Window;
+use std::time::{Duration, Instant};
 
-const LAP_SECONDS: f64 = 2.0;
+const SCREEN_W: u32 = 640;
+const SCREEN_H: u32 = 480;
+const SCALE: u32 = 2; // one font pixel is drawn as SCALE x SCALE screen pixels
+const CELL: u32 = 8 * SCALE; // size of one character cell, so the grid is 40 x 30
+const TEST_SECONDS: u64 = 60;
 
-enum Button {
-    Up,
-    Down,
-    Left,
-    Right,
-    A,
-    B,
-    Start,
-    Quit,
-}
+const WHITE: Color = Color::RGB(235, 235, 235);
+const GREY: Color = Color::RGB(130, 130, 130);
+const RED: Color = Color::RGB(230, 60, 50); // soft
+const YELLOW: Color = Color::RGB(240, 200, 40); // medium, safety car
+const GREEN: Color = Color::RGB(70, 200, 90); // inter
 
-// Puts the terminal into game mode, and back to normal when the game ends.
-struct Screen;
-
-impl Screen {
-    fn start() -> Screen {
-        terminal::enable_raw_mode().unwrap();
-        execute!(stdout(), EnterAlternateScreen, Hide).unwrap();
-        Screen
-    }
-}
-
-impl Drop for Screen {
-    fn drop(&mut self) {
-        execute!(stdout(), LeaveAlternateScreen, Show).unwrap();
-        terminal::disable_raw_mode().unwrap();
-    }
-}
-
-// Wait up to `timeout` for a button press.
-fn read_button(timeout: Duration) -> Option<Button> {
-    if !event::poll(timeout).unwrap() {
-        return None;
-    }
-    let Event::Key(key) = event::read().unwrap() else {
-        return None;
-    };
-    if key.kind != KeyEventKind::Press {
-        return None;
-    }
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-        return Some(Button::Quit);
-    }
-    match key.code {
-        KeyCode::Up => Some(Button::Up),
-        KeyCode::Down => Some(Button::Down),
-        KeyCode::Left => Some(Button::Left),
-        KeyCode::Right => Some(Button::Right),
-        KeyCode::Enter | KeyCode::Char(' ') => Some(Button::A),
-        KeyCode::Backspace | KeyCode::Esc => Some(Button::B),
-        KeyCode::Char('p') => Some(Button::Start),
-        KeyCode::Char('q') => Some(Button::Quit),
-        _ => None,
-    }
-}
-
-fn draw(lines: &[String]) {
-    let mut out = stdout();
-    queue!(out, Clear(ClearType::All), MoveTo(0, 0)).unwrap();
-    for line in lines {
-        // Raw mode needs \r to go back to the start of the line.
-        queue!(out, Print(line), Print("\r\n")).unwrap();
-    }
-    out.flush().unwrap();
-}
-
-// Show a choice as "< value >" and mark the selected row.
-fn setup_row(selected: bool, label: &str, value: &str) -> String {
-    let marker = if selected { ">" } else { " " };
-    format!("{marker} {label:<14} < {value} >")
-}
-
-// Returns true to start the race, false to quit.
-fn setup_screen(setup: &mut Setup) -> bool {
-    let lap_options = [15, 25, 40];
-    let difficulties = [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard];
-    let start_tyres = [Tyre::Soft, Tyre::Medium, Tyre::Hard];
-    let mut row = 0;
-
-    loop {
-        draw(&[
-            String::from("PIT WALL"),
-            String::new(),
-            setup_row(row == 0, "Race length", &format!("{} laps", setup.laps)),
-            setup_row(row == 1, "Rivals", setup.difficulty.name()),
-            setup_row(row == 2, "Starting tyre", &setup.start_tyre.letter().to_string()),
-            String::new(),
-            String::from("Up/Down choose   Left/Right change   A start   Q quit"),
-        ]);
-
-        let Some(button) = read_button(Duration::from_secs(60)) else {
-            continue;
-        };
-        // +1 for Right, -1 for Left, 0 otherwise.
-        let step: i32 = match button {
-            Button::Up => {
-                row = (row + 2) % 3;
-                0
-            }
-            Button::Down => {
-                row = (row + 1) % 3;
-                0
-            }
-            Button::Left => -1,
-            Button::Right => 1,
-            Button::A => return true,
-            Button::Quit => return false,
-            _ => 0,
-        };
-        if step == 0 {
-            continue;
-        }
-
-        if row == 0 {
-            let i = lap_options.iter().position(|&l| l == setup.laps).unwrap();
-            setup.laps = lap_options[cycle(i, step, lap_options.len())];
-        } else if row == 1 {
-            let i = difficulties.iter().position(|&d| d == setup.difficulty).unwrap();
-            setup.difficulty = difficulties[cycle(i, step, difficulties.len())];
-        } else {
-            let i = start_tyres.iter().position(|&t| t == setup.start_tyre).unwrap();
-            setup.start_tyre = start_tyres[cycle(i, step, start_tyres.len())];
-        }
-    }
-}
-
-// Move an index one step left or right, wrapping around at the ends.
-fn cycle(index: usize, step: i32, length: usize) -> usize {
-    let moved = index as i32 + step;
-    moved.rem_euclid(length as i32) as usize
-}
-
-fn track_label(wet: f64) -> String {
-    let name = if wet < 0.05 {
-        "dry"
-    } else if wet < 0.35 {
-        "damp"
-    } else {
-        "wet"
-    };
-    format!("{name} ({:.0}% wet)", wet * 100.0)
-}
-
-fn timing_table(race: &Race) -> Vec<String> {
-    let mut lines = vec![String::from(" P  CAR  GAP      TYRE")];
-    let leader = race.cars[0].total;
-    for (i, car) in race.cars.iter().enumerate() {
-        let gap = if i == 0 {
-            String::from("leader")
-        } else {
-            format!("+{:.1}", car.total - leader)
-        };
-        let marker = if car.player { "  <- you" } else { "" };
-        lines.push(format!("{:>2}  {}  {:<7}  {} {:>2}{}", i + 1, car.code, gap, car.tyre.letter(), car.age, marker));
-    }
-    lines
-}
-
-fn race_lines(race: &Race, picker: Option<usize>, paused: bool) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut header = format!("Lap {}/{}   Track: {}", race.lap, race.laps, track_label(race.wet));
-    if race.safety_car > 0 {
-        header.push_str("   SAFETY CAR");
-    }
-    lines.push(header);
-    match race.forecast() {
-        Some(laps) => lines.push(format!("Radar: rain in about {laps} laps")),
-        None => lines.push(String::new()),
-    }
-    lines.push(String::new());
-    lines.extend(timing_table(race));
-    lines.push(String::new());
-
-    let player = race.player();
-    let mut status = format!("Last lap {:.2}s", player.last_lap);
-    if let Some(tyre) = player.box_call() {
-        status.push_str(&format!("   BOX BOX for {}", tyre.letter()));
-    }
-    lines.push(status);
-    let laps_left = race.laps - race.lap;
-    if !player.legal() && laps_left <= 5 {
-        lines.push(String::from("Warning: you still need a second compound."));
-    } else {
-        lines.push(String::new());
-    }
-
-    lines.push(String::new());
-    lines.push(String::from("Radio:"));
-    for message in &race.messages {
-        lines.push(format!("  {message}"));
-    }
-    for _ in race.messages.len()..4 {
-        lines.push(String::new());
-    }
-    lines.push(String::new());
-
-    if paused {
-        lines.push(String::from("PAUSED   Start resume   Q quit"));
-    } else if let Some(index) = picker {
-        let pit_loss = if race.safety_car > 0 { SC_PIT_LOSS } else { PIT_LOSS };
-        let mut choice = String::from("Box for: ");
-        for (i, tyre) in PIT_TYRES.iter().enumerate() {
-            if i == index {
-                choice.push_str(&format!(" [{}]", tyre.letter()));
-            } else {
-                choice.push_str(&format!("  {} ", tyre.letter()));
+// Draw text on the character grid. `col` and `row` count cells, not pixels.
+fn draw_text(canvas: &mut Canvas<Window>, col: u32, row: u32, text: &str, colour: Color) {
+    canvas.set_draw_color(colour);
+    let mut x = col * CELL;
+    let y = row * CELL;
+    for ch in text.bytes() {
+        let index = ch.wrapping_sub(font::FIRST_CHAR) as usize;
+        // Characters outside the font (anything not plain ASCII) are left blank.
+        if index < font::GLYPHS.len() {
+            let glyph = font::GLYPHS[index];
+            for line in 0..8 {
+                for pixel in 0..8 {
+                    if glyph[line as usize] & (1 << pixel) != 0 {
+                        let px = (x + pixel * SCALE) as i32;
+                        let py = (y + line * SCALE) as i32;
+                        canvas.fill_rect(Rect::new(px, py, SCALE, SCALE)).unwrap();
+                    }
+                }
             }
         }
-        lines.push(format!("{choice}   costs {pit_loss:.0}s   A confirm   B cancel"));
-    } else {
-        lines.push(String::from("A box   B cancel call   Start pause   Q quit"));
-    }
-    lines
-}
-
-// Returns true to race again, false to quit.
-fn race_screen(setup: &Setup) -> bool {
-    let seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64;
-    let mut race = Race::new(setup, seed);
-    let lap_length = Duration::from_secs_f64(LAP_SECONDS);
-    let mut next_lap = Instant::now() + lap_length;
-    let mut picker: Option<usize> = None; // the highlighted tyre while choosing
-    let mut paused = false;
-
-    while !race.finished() {
-        draw(&race_lines(&race, picker, paused));
-
-        let wait = if paused {
-            Duration::from_secs(1)
-        } else {
-            next_lap.saturating_duration_since(Instant::now())
-        };
-        match (read_button(wait), picker) {
-            (Some(Button::Quit), _) => return false,
-            (Some(Button::Start), _) => {
-                paused = !paused;
-                next_lap = Instant::now() + lap_length;
-            }
-            (Some(Button::A), None) => picker = Some(0),
-            (Some(Button::A), Some(index)) => {
-                race.call_box(Some(PIT_TYRES[index]));
-                picker = None;
-            }
-            (Some(Button::B), Some(_)) => picker = None,
-            (Some(Button::B), None) => race.call_box(None),
-            (Some(Button::Left), Some(index)) => picker = Some(cycle(index, -1, PIT_TYRES.len())),
-            (Some(Button::Right), Some(index)) => picker = Some(cycle(index, 1, PIT_TYRES.len())),
-            _ => {}
-        }
-
-        if !paused && Instant::now() >= next_lap {
-            race.run_lap();
-            next_lap = Instant::now() + lap_length;
-        }
-    }
-
-    let mut lines = vec![format!("FINISH   {} laps", race.laps), String::new()];
-    lines.extend(timing_table(&race));
-    lines.push(String::new());
-    if race.player().legal() {
-        lines.push(format!("You finished P{} of {}.", race.player_position(), race.cars.len()));
-    } else {
-        lines.push(String::from("Disqualified: you only used one compound."));
-    }
-    lines.push(String::new());
-    lines.push(String::from("A race again   Q quit"));
-    draw(&lines);
-
-    loop {
-        match read_button(Duration::from_secs(60)) {
-            Some(Button::A) => return true,
-            Some(Button::Quit) => return false,
-            _ => {}
-        }
+        x += CELL;
     }
 }
 
 fn main() {
-    let _screen = Screen::start();
-    let mut setup = Setup::default();
-    loop {
-        if !setup_screen(&mut setup) {
-            return;
-        }
-        if !race_screen(&setup) {
-            return;
+    let sdl = sdl2::init().unwrap();
+    let video = sdl.video().unwrap();
+    let joysticks = sdl.joystick().unwrap();
+    let pads = sdl.game_controller().unwrap();
+
+    let window = video.window("Pit Wall", SCREEN_W, SCREEN_H).build().unwrap();
+    let mut canvas = window.into_canvas().build().unwrap();
+    let mut events = sdl.event_pump().unwrap();
+
+    let driver = video.current_video_driver();
+    let (out_w, out_h) = canvas.output_size().unwrap();
+    let screen = format!("Video {driver}, drawing {out_w}x{out_h}");
+    println!("{screen}");
+
+    // Open every joystick. The opened handles must stay alive or the events stop.
+    let mut open_pads = Vec::new();
+    let mut open_joysticks = Vec::new();
+    let mut device = String::from("No joystick found");
+    for i in 0..joysticks.num_joysticks().unwrap() {
+        if pads.is_game_controller(i) {
+            let pad = pads.open(i).unwrap();
+            device = format!("Pad: {}", pad.name());
+            println!("{device}\nmapping: {}", pad.mapping());
+            open_pads.push(pad);
+        } else {
+            let joystick = joysticks.open(i).unwrap();
+            device = format!("Raw: {}", joystick.name());
+            println!("{device}\nguid: {}", joystick.guid());
+            open_joysticks.push(joystick);
         }
     }
+
+    let mut last_pad = String::from("-");
+    let mut last_raw = String::from("-");
+    let mut last_key = String::from("-");
+    let end = Instant::now() + Duration::from_secs(TEST_SECONDS);
+
+    'running: while Instant::now() < end {
+        // Wait a little for an event so the countdown still redraws when nothing is pressed.
+        if let Some(event) = events.wait_event_timeout(200) {
+            match event {
+                Event::Quit { .. } => break 'running,
+                Event::KeyDown { keycode: Some(key), .. } => {
+                    last_key = format!("{key:?}");
+                    println!("key {last_key}");
+                    if key == Keycode::Escape {
+                        break 'running;
+                    }
+                }
+                Event::ControllerButtonDown { button, .. } => {
+                    last_pad = format!("{button:?}");
+                    println!("pad {last_pad}");
+                    if button == PadButton::Back {
+                        break 'running;
+                    }
+                }
+                Event::JoyButtonDown { button_idx, .. } => {
+                    last_raw = format!("button {button_idx}");
+                    println!("raw {last_raw}");
+                }
+                Event::JoyHatMotion { hat_idx, state, .. } => {
+                    last_raw = format!("hat {hat_idx} {state:?}");
+                    println!("raw {last_raw}");
+                }
+                Event::JoyAxisMotion { axis_idx, value, .. } => {
+                    // Ignore the small values a resting stick sends.
+                    if value.abs() > 16000 {
+                        last_raw = format!("axis {axis_idx} {value}");
+                        println!("raw {last_raw}");
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        canvas.set_draw_color(Color::RGB(0, 0, 0));
+        canvas.clear();
+        // A border on the outermost pixels: all four sides must be visible on the Flip.
+        canvas.set_draw_color(GREEN);
+        canvas.draw_rect(Rect::new(0, 0, SCREEN_W, SCREEN_H)).unwrap();
+
+        draw_text(&mut canvas, 2, 2, "PIT WALL  smoke test", WHITE);
+        draw_text(&mut canvas, 2, 4, &screen, GREY);
+        draw_text(&mut canvas, 2, 5, &device, GREY);
+        draw_text(&mut canvas, 2, 8, "Press every button once.", WHITE);
+        draw_text(&mut canvas, 2, 10, &format!("Pad button: {last_pad}"), YELLOW);
+        draw_text(&mut canvas, 2, 11, &format!("Raw input:  {last_raw}"), YELLOW);
+        draw_text(&mut canvas, 2, 12, &format!("Key:        {last_key}"), YELLOW);
+        draw_text(&mut canvas, 2, 15, "S", RED);
+        draw_text(&mut canvas, 4, 15, "M", YELLOW);
+        draw_text(&mut canvas, 6, 15, "H", WHITE);
+        draw_text(&mut canvas, 8, 15, "I", GREEN);
+        draw_text(&mut canvas, 11, 15, "tyre colours", GREY);
+        draw_text(&mut canvas, 0, 18, "0123456789012345678901234567890123456789", GREY);
+        let left = end.saturating_duration_since(Instant::now()).as_secs();
+        draw_text(&mut canvas, 2, 27, &format!("Select or Esc quits. Closing in {left}s"), WHITE);
+        canvas.present();
+    }
+    println!("smoke test finished");
 }

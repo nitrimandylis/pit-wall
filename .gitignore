@@ -1,1 +1,4 @@
 /target
+/dist
+/flip/lib
+.DS_Store
