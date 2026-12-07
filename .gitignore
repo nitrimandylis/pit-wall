@@ -3,3 +3,4 @@
 /flip/lib
 .DS_Store
 pitwall-save.txt
+.env*

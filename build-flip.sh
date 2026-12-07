@@ -5,8 +5,10 @@
 set -e
 cd "$(dirname "$0")"
 
-CARD_MIRROR="$HOME/.miyoo-flip/card"
-CARD="/Volumes/SPRUCE"
+# A copy of a spruceOS SD card on this computer. Set CARD_MIRROR to use another folder.
+CARD_MIRROR="${CARD_MIRROR:-$HOME/.miyoo-flip/card}"
+# Where the SD card mounts. Set CARD to use another path.
+CARD="${CARD:-/Volumes/SPRUCE}"
 TARGET="aarch64-unknown-linux-gnu"
 GLIBC="2.28" # oldest glibc the binary may ask for; the Flip's own SDL2 needs 2.27
 

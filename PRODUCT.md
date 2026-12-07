@@ -1,11 +1,41 @@
 # Pit Wall
 
-What it is: an F1 strategy game where you are the strategist and only see the timing screen. Laps tick by live (2s each). You call the car in and choose soft, medium, hard or inter tyres. Races have rain with a radar warning, safety cars that make stops cheap, and rivals that cover undercuts and pick tyres by working out the fastest stint. Setup screen: race length, rival difficulty, starting tyre.
+## What it is
 
-Code: `src/race.rs` is the whole simulation with no input or drawing. `src/main.rs` is the SDL2 front end, one program for the Mac (640x480 window, `cargo run`) and the Miyoo Flip. `src/font.rs` is a public-domain 8x8 pixel font drawn at 2x, which gives a 40x30 character grid. The terminal (crossterm) front end was retired; it is in git at commit 70f2bdb.
+An F1 strategy game where you are the strategist and only see the timing screen. Laps tick by live (1, 2 or 3 seconds each). You call the car in and choose soft, medium, hard or inter tyres. Races have rain with a radar warning, safety cars that make stops cheap, and rivals that cover undercuts and pick tyres by working out the fastest stint.
 
-State: v1.0.0, a complete game. Title screen (RACE, SETTINGS, HOW TO PLAY, QUIT) with the five start lights, which also count in every race. Settings: colour theme, lap speed (1s, 2s, 3s), sound on/off, clear records. Settings and records (races, wins, podiums) are saved in `pitwall-save.txt` in the game's folder (`src/save.rs`). The Ports menu cover is a render of the title screen (`flip/Pit Wall.png`). The full game runs on the SDL2 front end. The Flip smoke test passed on 2026-12-07 (screen upright at 640x480, buttons arrive through the controller map). `cargo test` also draws the race screen with no display and saves it to `target/race.bmp`.
+One program for the Miyoo Flip (spruceOS Ports) and the Mac (640x480 window, `cargo run`). Version 1.1.0.
 
-Flip build: `./build-flip.sh` cross-compiles with cargo-zigbuild (aarch64, glibc 2.28), links dynamically against the SDL2 2.32 that the spruce menu runs on, ships a copy of it beside the game (the Flip's built-in SDL2 is too old for the sdl2 crate), and writes a Ports entry (`Pit Wall.sh` + `pitwall/`) to `dist/` and to the card if it is mounted. A static binary does not work: SDL2 must load the Flip's display driver at run time.
+## What is in it
 
-Look (chosen from three mockups, 2026-12-07): a timing tower on the left, your own car on the right (position in pit-board yellow, last lap in purple/green/white, tyre life as one block per lap until the cliff, gaps ahead and behind), and under them the gap road: seconds drawn as distance, with a hollow block showing where you rejoin if you box now. The top strip is the race as one tick per lap, with the forecast rain lap in blue. The tarmac ground darkens as the track gets wet. Three colour themes, picked in the settings (DAY, DUSK, NIGHT): a theme sets only the ground and the accent for your own car, because tyre, flag and lap time colours carry meaning. Buttons: D-pad, A, B, Start as before; B goes back in menus; in a race Select returns to the title, but only from the pause screen. The current lap tick fills as the lap runs. The launcher forces spruce's Nintendo-layout button map, so A is the button printed A whatever the Ports "Controller Mode" setting says. Sound (`src/sound.rs`): square-wave tunes computed by the game, no sound files, for the events about you (start lights, box call, your stop, place gained or lost, safety car, rain, tyre past the cliff, flag) and menu ticks; at most one tune per lap. If no sound device opens the game runs silent. Motion: after each lap, cars on the road and rows in the tower move to their new places in 0.3s, a car that pitted flashes in its new tyre's colour, and your row flashes green or red for a place gained or lost; then the screen stands still so gaps are never stale while you decide. The race setup (length, rivals, starting tyre) is not saved between launches.
+- Title screen (RACE, SETTINGS, HOW TO PLAY, QUIT) with the five start lights, which also count in every race.
+- Race setup: race length (15, 25, 40 laps), rival difficulty, starting tyre. Not saved between launches.
+- Race screen, chosen from three mockups on 2026-12-07:
+  - a timing tower on the left;
+  - your own car on the right: position, last lap in purple, green or white, tyre life as one block per lap until the cliff, gaps ahead and behind;
+  - the gap road underneath: seconds drawn as distance, with a hollow block showing where you rejoin if you box now;
+  - a top strip with one tick per lap. The current lap fills as it runs and the forecast rain lap is blue.
+- Motion: after each lap, cars and rows move to their new places in 0.3s, a car that pitted flashes in its new tyre's colour, and your row flashes green or red for a place gained or lost. Then the screen stands still, so gaps are never stale while you decide.
+- Sound: square-wave tunes computed by the game, no sound files, for the events about you (start lights, box call, your stop, place gained or lost, safety car, rain, tyre past the cliff, flag) and menu ticks. At most one tune per lap. If no sound device opens the game runs silent.
+- Settings: colour theme (DAY, DUSK, NIGHT), lap speed, sound on or off, clear records. A theme sets only the ground and the accent for your own car, because tyre, flag and lap time colours carry meaning.
+- Records (races, wins, podiums) and settings are saved in `pitwall-save.txt` in the game's folder.
+
+## Buttons
+
+D-pad, A, B, Start. B goes back in menus. In a race, Select returns to the title, but only from the pause screen. On the Mac: arrows, Enter or Space, Backspace or Esc, P, Q.
+
+## Code
+
+- `src/race.rs`: the whole simulation, with no input or drawing.
+- `src/main.rs`: the SDL2 front end. Everything on screen is a filled rectangle or 8x8 font text.
+- `src/font.rs`: a public-domain 8x8 pixel font, drawn at whole-number scales.
+- `src/sound.rs`, `src/save.rs`: tunes, and the save file.
+- `cargo test` also draws the screens with no display and saves them to `target/*.bmp`. The README screenshots and the Ports cover (`flip/Pit Wall.png`) come from those.
+
+## Flip build
+
+`./build-flip.sh` cross-compiles with cargo-zigbuild (aarch64, glibc 2.28), links against the SDL2 2.32 that the spruce menu runs on, and ships a copy of it beside the game, because the Flip's built-in SDL2 is too old for the sdl2 crate. A static binary does not work: SDL2 must load the Flip's display driver at run time. The launcher forces spruce's Nintendo-layout button map, so A is the button printed A whatever the Ports "Controller Mode" setting says.
+
+## Where it is headed
+
+Nothing is planned. Ideas that came up and were not built: driver pace orders (push, save), a race report on the finish screen, a season with several tracks, remembering the race setup.
