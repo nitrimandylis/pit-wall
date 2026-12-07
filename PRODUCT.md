@@ -6,6 +6,6 @@ Code: `src/race.rs` is the whole simulation with no input or drawing. `src/main.
 
 State: `main.rs` is currently a smoke test (screen border, button readout, 60s auto-close) to prove screen, buttons and linking on the real Flip. The game screens get ported once it passes.
 
-Flip build: `./build-flip.sh` cross-compiles with cargo-zigbuild (aarch64, glibc 2.28), links dynamically against the SDL2 that spruceOS ships, and writes a Ports entry (`Pit Wall.sh` + `pitwall/`) to `dist/` and to the card if it is mounted. A static binary does not work: SDL2 must load the Flip's display driver at run time.
+Flip build: `./build-flip.sh` cross-compiles with cargo-zigbuild (aarch64, glibc 2.28), links dynamically against the SDL2 2.32 that the spruce menu runs on, ships a copy of it beside the game (the Flip's built-in SDL2 is too old for the sdl2 crate), and writes a Ports entry (`Pit Wall.sh` + `pitwall/`) to `dist/` and to the card if it is mounted. A static binary does not work: SDL2 must load the Flip's display driver at run time.
 
 Decided for the Flip v1: same screen as the terminal version plus colour (tyre compounds, safety car, your row). Buttons: D-pad, A, B, Start as before; Select quits, but only from the setup, finish or pause screens. One extra: a bar that fills until the next lap. No sound, no saved setup, no cover art yet.

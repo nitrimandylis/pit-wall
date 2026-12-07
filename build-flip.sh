@@ -13,7 +13,7 @@ GLIBC="2.28" # oldest glibc the binary may ask for; the Flip's own SDL2 needs 2.
 # Homebrew's Rust cannot cross-compile, so use rustup's cargo for this build.
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 
-# Link against the same SDL2 the Flip ships. The linker looks for the name libSDL2.so.
+# Link against the SDL2 that the spruce menu itself runs on (2.32). The linker looks for the name libSDL2.so.
 mkdir -p flip/lib
 cp "$CARD_MIRROR/spruce/flip/lib/libSDL2-2.0.so" flip/lib/libSDL2.so
 
@@ -22,11 +22,16 @@ cargo zigbuild --release --target "$TARGET.$GLIBC"
 rm -rf dist
 mkdir -p dist/pitwall
 cp "target/$TARGET/release/pit-wall" dist/pitwall/pitwall
+# Ship that SDL2 next to the game, under the name the binary asks for at run time.
+# The Flip's built-in SDL2 is too old for the sdl2 crate (no SDL_HasWindowSurface).
+cp flip/lib/libSDL2.so dist/pitwall/libSDL2-2.0.so.0
 cp "flip/Pit Wall.sh" dist/
 
 if [ -d "$CARD/Roms/ports" ]; then
-    # -X leaves out Mac-only file attributes, which FAT32 would store as "._" clutter.
-    cp -RX dist/pitwall "dist/Pit Wall.sh" "$CARD/Roms/ports/"
+    cp -R dist/pitwall "dist/Pit Wall.sh" "$CARD/Roms/ports/"
+    # macOS leaves "._" attribute files on FAT32 cards. Remove them.
+    dot_clean -m "$CARD/Roms/ports/pitwall"
+    rm -f "$CARD/Roms/ports/._Pit Wall.sh"
     echo "Copied to $CARD/Roms/ports"
 else
     echo "Card not mounted. Files are in dist/, copy both into Roms/ports on the card."
