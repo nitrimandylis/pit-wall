@@ -15,7 +15,9 @@
 
 ![language](https://img.shields.io/badge/language-rust-DEFF00?style=flat-square&labelColor=111111) ![platform](https://img.shields.io/badge/platform-miyoo_flip_(spruceOS)-DEFF00?style=flat-square&labelColor=111111) ![license](https://img.shields.io/badge/license-MIT-DEFF00?style=flat-square&labelColor=111111) ![sound files](https://img.shields.io/badge/sound_files-0-E83A30?style=flat-square&labelColor=111111) ![track](https://img.shields.io/badge/track_drawn-never-E83A30?style=flat-square&labelColor=111111)
 
-![race screen](.github/assets/race.png)
+[![a 20 second race, recorded from the game](.github/assets/brag.gif)](.github/assets/brag.mp4)
+
+*one real 15-lap race, drawn by the game itself. [the version with sound](.github/assets/brag.mp4)*
 
 </div>
 
@@ -57,6 +59,8 @@ nick@pit-wall:~$ cargo run
 | the title screen, lights on | a safety car lap. the stop costs 10s, and the bracket says so |
 | ![dusk theme](.github/assets/theme-dusk.png) | ![night theme](.github/assets/theme-night.png) |
 | dusk theme | night theme |
+| ![race screen](.github/assets/race.png) | |
+| the race screen with the tyre picker open | |
 
 These are drawn by the game's own code: `cargo test` renders the screens with no display attached and saves them as `.bmp` files in `target/`.
 
