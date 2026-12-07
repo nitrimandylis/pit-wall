@@ -26,13 +26,18 @@ cp "target/$TARGET/release/pit-wall" dist/pitwall/pitwall
 # The Flip's built-in SDL2 is too old for the sdl2 crate (no SDL_HasWindowSurface).
 cp flip/lib/libSDL2.so dist/pitwall/libSDL2-2.0.so.0
 cp "flip/Pit Wall.sh" dist/
+# Cover art for the Ports menu: a picture of the title screen (spruce converts it itself).
+mkdir -p dist/Imgs
+cp "flip/Pit Wall.png" dist/Imgs/
 
 if [ -d "$CARD/Roms/ports" ]; then
     cp -R dist/pitwall "dist/Pit Wall.sh" "$CARD/Roms/ports/"
+    cp "dist/Imgs/Pit Wall.png" "$CARD/Roms/ports/Imgs/"
+    rm -f "$CARD/Roms/ports/Imgs/._Pit Wall.png"
     # macOS leaves "._" attribute files on FAT32 cards. Remove them.
     dot_clean -m "$CARD/Roms/ports/pitwall"
     rm -f "$CARD/Roms/ports/._Pit Wall.sh" "$CARD/Roms/ports/._pitwall"
     echo "Copied to $CARD/Roms/ports"
 else
-    echo "Card not mounted. Files are in dist/, copy both into Roms/ports on the card."
+    echo "Card not mounted. Files are in dist/, copy its contents into Roms/ports on the card."
 fi

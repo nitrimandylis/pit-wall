@@ -7,8 +7,10 @@
 
 mod font;
 mod race;
+mod save;
 
 use race::{Car, Difficulty, PIT_LOSS, PIT_TYRES, Race, SC_PIT_LOSS, Setup, Tyre};
+use save::Save;
 use sdl2::controller::{Button as PadButton, GameController};
 use sdl2::event::Event;
 use sdl2::keyboard::Keycode;
@@ -18,7 +20,8 @@ use sdl2::render::Canvas;
 use sdl2::video::Window;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const LAP_SECONDS: f64 = 2.0;
+// The lap speeds in the settings: a name and how many seconds one lap takes.
+const SPEEDS: [(&str, f64); 3] = [("FAST 1s", 1.0), ("NORMAL 2s", 2.0), ("SLOW 3s", 3.0)];
 const SCREEN_W: i32 = 640;
 const SCREEN_H: i32 = 480;
 const LEFT: i32 = 16; // left margin in pixels
@@ -66,7 +69,7 @@ struct Console {
     canvas: Canvas<Window>,
     events: sdl2::EventPump,
     _pads: Vec<GameController>, // opened controllers must stay alive or their events stop
-    theme: usize, // index into THEMES
+    save: Save, // settings and records, see save.rs
 }
 
 impl Console {
@@ -84,7 +87,11 @@ impl Console {
                 pads.push(pad_system.open(i).unwrap());
             }
         }
-        Console { canvas, events, _pads: pads, theme: 0 }
+        // A save file edited by hand could name a theme or speed that does not exist.
+        let mut save = Save::load();
+        save.theme = save.theme.min(THEMES.len() - 1);
+        save.speed = save.speed.min(SPEEDS.len() - 1);
+        Console { canvas, events, _pads: pads, save }
     }
 
     // Wait up to `timeout` for a button press.
@@ -121,12 +128,12 @@ impl Console {
 
     // The theme's colour for your own car and everything about it.
     fn accent(&self) -> Color {
-        THEMES[self.theme].accent
+        THEMES[self.save.theme].accent
     }
 
     // The ground darkens from the theme's dry colour to its wet colour as the track gets wet.
     fn ground(&self, wet: f64) -> Color {
-        let theme = &THEMES[self.theme];
+        let theme = &THEMES[self.save.theme];
         mix(theme.dry, theme.wet, wet.clamp(0.0, 1.0))
     }
 
@@ -207,14 +214,105 @@ fn draw_tyre(console: &mut Console, x: i32, y: i32, tyre: Tyre) {
     console.text(x + 6, y + 6, &tyre.letter().to_string(), 2, colour);
 }
 
-// One line of the setup screen: "> Race length    < 25 laps >".
-fn setup_row(console: &mut Console, y: i32, selected: bool, label: &str, value: &str) {
+// One line of a menu with a value to change: "> Race length    < 25 laps >".
+fn option_row(console: &mut Console, y: i32, selected: bool, label: &str, value: &str) {
     let marker = if selected { ">" } else { " " };
     let colour = if selected { console.accent() } else { WHITE };
     console.text(LEFT, y, &format!("{marker} {label:<14} < {value} >"), 2, colour);
 }
 
-// Returns true to start the race, false to quit.
+// The five start lights on their gantry. `lit` is how many are on, counted from the left.
+fn draw_lights(console: &mut Console, x: i32, y: i32, lit: usize) {
+    console.rect(x, y, 286, 60, Color::RGB(12, 12, 12));
+    for i in 0..5 {
+        let light_x = x + 8 + 55 * i as i32;
+        let colour = if i < lit { RED } else { Color::RGB(60, 18, 16) };
+        // A round light from two rectangles.
+        console.rect(light_x + 8, y + 8, 28, 44, colour);
+        console.rect(light_x, y + 16, 44, 28, colour);
+    }
+}
+
+// Wait without reading buttons. Presses made during the wait are thrown away.
+fn pause(console: &mut Console, time: Duration) {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        console.read_button(end.saturating_duration_since(Instant::now()));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MenuChoice {
+    Race,
+    Settings,
+    Help,
+    Quit,
+}
+
+const MENU: [(&str, MenuChoice); 4] = [
+    ("RACE", MenuChoice::Race),
+    ("SETTINGS", MenuChoice::Settings),
+    ("HOW TO PLAY", MenuChoice::Help),
+    ("QUIT", MenuChoice::Quit),
+];
+
+fn draw_title(console: &mut Console, row: usize, lit: usize) {
+    console.clear(console.ground(0.0));
+    console.text(LEFT, 40, "PIT", 9, console.accent());
+    console.text(LEFT, 116, "WALL", 9, console.accent());
+    draw_lights(console, 336, 52, lit);
+    for (i, (name, _)) in MENU.iter().enumerate() {
+        let y = 222 + 38 * i as i32;
+        if i == row {
+            console.text(LEFT, y, ">", 3, console.accent());
+            console.text(LEFT + 40, y, name, 3, console.accent());
+        } else {
+            console.text(LEFT + 40, y, name, 3, WHITE);
+        }
+    }
+    let save = console.save;
+    let records = format!("Races {}   Wins {}   Podiums {}", save.races, save.wins, save.podiums);
+    console.text(LEFT, 400, &records, 2, GREY);
+    console.text(LEFT, 456, "Up/Down choose   A select", 2, GREY);
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    console.text(SCREEN_W - LEFT - 16 * version.len() as i32, 456, version, 2, DARK);
+}
+
+// `animate` runs the start lights once: on one by one, then all out.
+fn title_screen(console: &mut Console, animate: bool) -> MenuChoice {
+    let opened = Instant::now();
+    let mut row = 0;
+    loop {
+        // One step every 400 ms: steps 0 to 4 light a lamp each, 5 and 6 hold, then lights out.
+        let step = opened.elapsed().as_millis() / 400;
+        let animating = animate && step <= 6;
+        let lit = if animating { (step as usize + 1).min(5) } else { 0 };
+        draw_title(console, row, lit);
+        console.show();
+
+        let wait = if animating { Duration::from_millis(50) } else { Duration::from_secs(1) };
+        match console.read_button(wait) {
+            Some(Button::Up) => row = cycle(row, -1, MENU.len()),
+            Some(Button::Down) => row = cycle(row, 1, MENU.len()),
+            Some(Button::A) => return MENU[row].1,
+            Some(Button::Select) => return MenuChoice::Quit,
+            _ => {}
+        }
+    }
+}
+
+fn draw_setup(console: &mut Console, setup: &Setup, row: usize) {
+    console.clear(console.ground(0.0));
+    console.text(LEFT, 40, "RACE", 6, console.accent());
+    option_row(console, 160, row == 0, "Race length", &format!("{} laps", setup.laps));
+    option_row(console, 192, row == 1, "Rivals", setup.difficulty.name());
+    option_row(console, 224, row == 2, "Starting tyre", &setup.start_tyre.letter().to_string());
+    draw_tyre(console, 480, 218, setup.start_tyre);
+    console.text(LEFT, 434, "Up/Down choose   Left/Right change", 2, GREY);
+    console.text(LEFT, 456, "A start   B back", 2, GREY);
+}
+
+// Returns true to start the race, false to go back to the title.
 fn setup_screen(console: &mut Console, setup: &mut Setup) -> bool {
     let lap_options = [15, 25, 40];
     let difficulties = [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard];
@@ -222,16 +320,7 @@ fn setup_screen(console: &mut Console, setup: &mut Setup) -> bool {
     let mut row = 0;
 
     loop {
-        console.clear(console.ground(0.0));
-        console.text(LEFT, 40, "PIT", 9, console.accent());
-        console.text(LEFT, 116, "WALL", 9, console.accent());
-        setup_row(console, 240, row == 0, "Race length", &format!("{} laps", setup.laps));
-        setup_row(console, 272, row == 1, "Rivals", setup.difficulty.name());
-        setup_row(console, 304, row == 2, "Starting tyre", &setup.start_tyre.letter().to_string());
-        draw_tyre(console, 480, 298, setup.start_tyre);
-        setup_row(console, 336, row == 3, "Colours", THEMES[console.theme].name);
-        console.text(LEFT, 434, "Up/Down choose   Left/Right change", 2, GREY);
-        console.text(LEFT, 456, "A start   Select quit", 2, GREY);
+        draw_setup(console, setup, row);
         console.show();
 
         let Some(button) = console.read_button(Duration::from_secs(1)) else {
@@ -240,17 +329,17 @@ fn setup_screen(console: &mut Console, setup: &mut Setup) -> bool {
         // +1 for Right, -1 for Left, 0 otherwise.
         let step: i32 = match button {
             Button::Up => {
-                row = (row + 3) % 4;
+                row = cycle(row, -1, 3);
                 0
             }
             Button::Down => {
-                row = (row + 1) % 4;
+                row = cycle(row, 1, 3);
                 0
             }
             Button::Left => -1,
             Button::Right => 1,
             Button::A => return true,
-            Button::Select => return false,
+            Button::B | Button::Select => return false,
             _ => 0,
         };
         if step == 0 {
@@ -263,11 +352,119 @@ fn setup_screen(console: &mut Console, setup: &mut Setup) -> bool {
         } else if row == 1 {
             let i = difficulties.iter().position(|&d| d == setup.difficulty).unwrap();
             setup.difficulty = difficulties[cycle(i, step, difficulties.len())];
-        } else if row == 2 {
+        } else {
             let i = start_tyres.iter().position(|&t| t == setup.start_tyre).unwrap();
             setup.start_tyre = start_tyres[cycle(i, step, start_tyres.len())];
+        }
+    }
+}
+
+fn draw_settings(console: &mut Console, row: usize) {
+    console.clear(console.ground(0.0));
+    console.text(LEFT, 40, "SETTINGS", 6, console.accent());
+    option_row(console, 160, row == 0, "Colours", THEMES[console.save.theme].name);
+    option_row(console, 192, row == 1, "Lap speed", SPEEDS[console.save.speed].0);
+    let colour = if row == 2 { console.accent() } else { WHITE };
+    let marker = if row == 2 { ">" } else { " " };
+    console.text(LEFT, 224, &format!("{marker} Clear records"), 2, colour);
+    let save = console.save;
+    let records = format!("Races {}   Wins {}   Podiums {}", save.races, save.wins, save.podiums);
+    console.text(LEFT, 400, &records, 2, GREY);
+    console.text(LEFT, 434, "Up/Down choose   Left/Right change", 2, GREY);
+    let hint = if row == 2 { "A clear   B back" } else { "B back" };
+    console.text(LEFT, 456, hint, 2, GREY);
+}
+
+// Changes show at once and are saved when you leave the screen.
+fn settings_screen(console: &mut Console) {
+    let mut row = 0;
+    loop {
+        draw_settings(console, row);
+        console.show();
+
+        let Some(button) = console.read_button(Duration::from_secs(1)) else {
+            continue;
+        };
+        let step: i32 = match button {
+            Button::Up => {
+                row = cycle(row, -1, 3);
+                0
+            }
+            Button::Down => {
+                row = cycle(row, 1, 3);
+                0
+            }
+            Button::Left => -1,
+            Button::Right => 1,
+            Button::A if row == 2 => {
+                console.save.races = 0;
+                console.save.wins = 0;
+                console.save.podiums = 0;
+                0
+            }
+            Button::B | Button::Select => {
+                console.save.store();
+                return;
+            }
+            _ => 0,
+        };
+        if step != 0 && row == 0 {
+            console.save.theme = cycle(console.save.theme, step, THEMES.len());
+        } else if step != 0 && row == 1 {
+            console.save.speed = cycle(console.save.speed, step, SPEEDS.len());
+        }
+    }
+}
+
+fn draw_help(console: &mut Console) {
+    console.clear(console.ground(0.0));
+    console.text(LEFT, 16, "HOW TO PLAY", 4, console.accent());
+    let lines = [
+        "You call the stops. The driver drives.",
+        "",
+        "A   pick a tyre. The car boxes at the",
+        "    end of the lap. B cancels it.",
+        "A stop costs 20s, or 10s behind the",
+        "safety car.",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "Past its last block a tyre falls off",
+        "the cliff: 1.5s slower every lap.",
+        "Use two dry compounds or you are",
+        "disqualified. Inters lift that rule.",
+        "A blue lap tick means rain is coming.",
+        "The hollow block on the road is where",
+        "you rejoin if you box now.",
+    ];
+    for (i, line) in lines.iter().enumerate() {
+        console.text(LEFT, 64 + 20 * i as i32, line, 2, WHITE);
+    }
+    // The four tyres sit in the gap left in the text above.
+    let notes = ["fast", "", "slow", "for a wet track"];
+    for (i, tyre) in PIT_TYRES.iter().enumerate() {
+        let x = LEFT + 152 * (i as i32 % 2) * 2;
+        let y = 206 + 36 * (i as i32 / 2);
+        draw_tyre(console, x, y, *tyre);
+        let text = if tyre.is_slick() {
+            format!("{} laps {}", tyre.cliff(), notes[i])
         } else {
-            console.theme = cycle(console.theme, step, THEMES.len());
+            String::from(notes[i])
+        };
+        console.text(x + 36, y + 6, &text, 2, GREY);
+    }
+    console.text(LEFT, 456, "B back", 2, GREY);
+}
+
+fn help_screen(console: &mut Console) {
+    loop {
+        draw_help(console);
+        console.show();
+        match console.read_button(Duration::from_secs(1)) {
+            Some(Button::A) | Some(Button::B) | Some(Button::Select) => return,
+            _ => {}
         }
     }
 }
@@ -446,7 +643,7 @@ fn draw_race(console: &mut Console, race: &Race, picker: Option<usize>, paused: 
 
     if paused {
         console.text(LEFT, 440, "PAUSED", 2, YELLOW);
-        console.text(LEFT, 460, "Start resume   Select quit", 2, GREY);
+        console.text(LEFT, 460, "Start resume   Select menu", 2, GREY);
     } else if let Some(index) = picker {
         let pit_loss = if race.safety_car > 0 { SC_PIT_LOSS } else { PIT_LOSS };
         console.text(LEFT, 446, "Box for:", 2, WHITE);
@@ -462,15 +659,24 @@ fn draw_race(console: &mut Console, race: &Race, picker: Option<usize>, paused: 
     } else {
         console.text(LEFT, 460, "A box   B cancel call   Start pause", 2, GREY);
     }
-    console.show();
 }
 
-// Returns true to race again, false to quit.
+// Returns true to race again, false to go back to the title.
 fn race_screen(console: &mut Console, setup: &Setup) -> bool {
     let seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64;
     let mut race = Race::new(setup, seed);
-    let lap_length = Duration::from_secs_f64(LAP_SECONDS);
+    let lap_seconds = SPEEDS[console.save.speed].1;
+    let lap_length = Duration::from_secs_f64(lap_seconds);
     let frame = Duration::from_millis(50); // redraw this often so the current lap tick fills smoothly
+
+    // The start: five red lights come on one by one, then lights out and the race is on.
+    for lit in 1..=5 {
+        draw_race(console, &race, None, false, 0.0, WHITE);
+        draw_lights(console, 177, 150, lit);
+        console.show();
+        pause(console, Duration::from_millis(500));
+    }
+
     let mut next_lap = Instant::now() + lap_length;
     let mut picker: Option<usize> = None; // the highlighted tyre while choosing
     let mut paused = false;
@@ -481,13 +687,14 @@ fn race_screen(console: &mut Console, setup: &Setup) -> bool {
 
     while !race.finished() {
         let time_left = next_lap.saturating_duration_since(Instant::now());
-        let lap_progress = if paused { 0.0 } else { 1.0 - time_left.as_secs_f64() / LAP_SECONDS };
+        let lap_progress = if paused { 0.0 } else { 1.0 - time_left.as_secs_f64() / lap_seconds };
         draw_race(console, &race, picker, paused, lap_progress, lap_colour);
+        console.show();
 
         // Never wait past the end of the lap.
         let wait = if paused { frame } else { frame.min(time_left) };
         match (console.read_button(wait), picker) {
-            // Select only quits from the pause screen, so one slip cannot end a race.
+            // Select only leaves from the pause screen, so one slip cannot end a race.
             (Some(Button::Select), _) if paused => return false,
             (Some(Button::Start), _) => {
                 paused = !paused;
@@ -525,11 +732,24 @@ fn race_screen(console: &mut Console, setup: &Setup) -> bool {
         }
     }
 
+    // Count the race in the records. A disqualified race counts, but not as a win or podium.
+    console.save.races += 1;
+    if race.player().legal() {
+        if race.player_position() == 1 {
+            console.save.wins += 1;
+        }
+        if race.player_position() <= 3 {
+            console.save.podiums += 1;
+        }
+    }
+    console.save.store();
+
     loop {
         draw_finish(console, &race);
+        console.show();
         match console.read_button(Duration::from_secs(1)) {
             Some(Button::A) => return true,
-            Some(Button::Select) => return false,
+            Some(Button::B) | Some(Button::Select) => return false,
             _ => {}
         }
     }
@@ -554,19 +774,26 @@ fn draw_finish(console: &mut Console, race: &Race) {
         console.text(356, 160, "Only one", 2, WHITE);
         console.text(356, 180, "compound used.", 2, WHITE);
     }
-    console.text(LEFT, 460, "A race again   Select quit", 2, GREY);
-    console.show();
+    console.text(LEFT, 460, "A race again   B menu", 2, GREY);
 }
 
 fn main() {
     let mut console = Console::start();
     let mut setup = Setup::default();
+    let mut animate = true; // the start lights on the title run once, at launch
     loop {
-        if !setup_screen(&mut console, &mut setup) {
-            return;
-        }
-        if !race_screen(&mut console, &setup) {
-            return;
+        let choice = title_screen(&mut console, animate);
+        animate = false;
+        match choice {
+            MenuChoice::Race => {
+                if setup_screen(&mut console, &mut setup) {
+                    // Keep racing with the same setup until the player goes back to the menu.
+                    while race_screen(&mut console, &setup) {}
+                }
+            }
+            MenuChoice::Settings => settings_screen(&mut console),
+            MenuChoice::Help => help_screen(&mut console),
+            MenuChoice::Quit => return,
         }
     }
 }
@@ -587,6 +814,16 @@ fn screens_draw_without_a_display() {
     // SAFETY: the test sets this before any other thread exists.
     unsafe { std::env::set_var("SDL_VIDEODRIVER", "dummy") };
     let mut console = Console::start();
+    console.save = Save::default(); // not whatever a save file on this machine says
+
+    draw_title(&mut console, 0, 5);
+    save_screen(&mut console, "title");
+    draw_setup(&mut console, &Setup::default(), 0);
+    save_screen(&mut console, "setup");
+    draw_settings(&mut console, 0);
+    save_screen(&mut console, "settings");
+    draw_help(&mut console);
+    save_screen(&mut console, "help");
 
     // A dry race, mid stint, with the tyre picker open.
     let mut race = Race::new(&Setup::default(), 7);
@@ -599,11 +836,11 @@ fn screens_draw_without_a_display() {
 
     // The same lap in every theme.
     for i in 0..THEMES.len() {
-        console.theme = i;
+        console.save.theme = i;
         draw_race(&mut console, &race, None, false, 0.6, PURPLE);
         save_screen(&mut console, &format!("theme-{}", THEMES[i].name));
     }
-    console.theme = 0;
+    console.save.theme = 0;
 
     // Keep trying seeds until a race has a safety car lap, then draw that lap.
     let mut seed = 1;
