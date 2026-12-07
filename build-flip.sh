@@ -31,7 +31,7 @@ if [ -d "$CARD/Roms/ports" ]; then
     cp -R dist/pitwall "dist/Pit Wall.sh" "$CARD/Roms/ports/"
     # macOS leaves "._" attribute files on FAT32 cards. Remove them.
     dot_clean -m "$CARD/Roms/ports/pitwall"
-    rm -f "$CARD/Roms/ports/._Pit Wall.sh"
+    rm -f "$CARD/Roms/ports/._Pit Wall.sh" "$CARD/Roms/ports/._pitwall"
     echo "Copied to $CARD/Roms/ports"
 else
     echo "Card not mounted. Files are in dist/, copy both into Roms/ports on the card."
